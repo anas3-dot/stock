@@ -106,19 +106,24 @@ def nse_live(s):                         # NSE live feed: Nifty Total Market (~7
     td = dt.datetime.strptime(j["timestamp"][:11], "%d-%b-%Y").date()
     rows = [{"date": td.isoformat(), "ex": "NSE", "code": d["symbol"], "sym": d["symbol"], "prev": float(d["previousClose"]),
              "open": float(d.get("open") or 0), "high": float(d.get("dayHigh") or 0), "low": float(d.get("dayLow") or 0),
-             "close": float(d["lastPrice"]), "vol": float(d.get("totalTradedVolume") or 0)}
+             "close": float(d["lastPrice"]), "vol": float(d.get("totalTradedVolume") or 0),
+             "pc30": d.get("perChange30d"), "name": (d.get("meta") or {}).get("companyName")}
             for d in j["data"] if not d["symbol"].startswith("NIFTY") and d.get("lastPrice") and d.get("previousClose")]
     if len(rows) < 100: raise ValueError("too little data from NSE")
     return pd.DataFrame(rows), td
 
 def build(h, uni, names, live=None, td=None):
     h = h[(h["prev"] > 0) & (h["close"] > 0)]
-    eod_last, lv = h["date"].max(), set()
+    eod_last, lv = (h["date"].max() if len(h) else ""), set()
     if live is not None and td.isoformat() > eod_last:     # NSE live candle for today
         h = pd.concat([h, live[COLS]], ignore_index=True); lv = set(live["code"])
     dates = sorted(h["date"].unique())
     nm = {("NSE", r.symbol): r.name for r in uni.itertuples()}
     nm.update({(r.ex, str(r.code)): r.name for r in names.itertuples()})
+    lrow = {}
+    if live is not None:
+        lrow = {r.code: r for r in live.itertuples()}
+        for c_, r_ in lrow.items(): nm.setdefault(("NSE", c_), r_.name or c_)
     rows = []
     for (ex, code), g in h.groupby(["ex", "code"], sort=False):
         g = g.sort_values("date"); lastd = g["date"].iloc[-1]
@@ -127,18 +132,20 @@ def build(h, uni, names, live=None, td=None):
         r, ds, ratio = g.iloc[-1], g["date"].values, (g["close"] / g["prev"]).values
         def ret(n):
             m = np.isin(ds, dl[-n:])
-            return round(float(ratio[m].prod() - 1) * 100, 2) if m.sum() >= max(1, n // 5) else None
+            return round(float(ratio[m].prod() - 1) * 100, 2) if len(dl) >= n and m.sum() >= max(1, n // 2) else None
         prior, l20 = np.isin(ds, dl[-21:-1]), np.isin(ds, dl[-20:])
         avg = g["vol"].values[prior].mean() if prior.any() else 0
-        vr = r["vol"] / avg if avg else 0
+        vr = r["vol"] / avg if avg else None
         rng = r["high"] - r["low"]; cp = (r["close"] - r["low"]) / rng if rng > 0 else 0.5
         hi20 = g["high"].values[prior].max() if prior.any() else r["high"]
         d1, w, mo, q = ret(1), ret(5), ret(21), ret(63)
-        sc = sum([d1 >= 1.5, vr >= 1.5, cp >= 0.8, r["close"] > hi20,
+        lr = lrow.get(code) if ex == "NSE" else None
+        if mo is None and lr is not None and pd.notna(lr.pc30): mo = round(float(lr.pc30), 2)   # NSE's own 30-day change
+        sc = sum([d1 >= 1.5, (vr or 0) >= 1.5, cp >= 0.8, r["close"] > hi20,
                   r["close"] > g["close"].values[l20].mean() and (w or 0) > 0])
         p, sl = float(r["close"]), round(float(r["low"]), 2)
         rows.append({"s": r["sym"], "n": nm.get((ex, str(code)), r["sym"]), "e": ex, "p": round(p, 2), "d": d1,
-                     "v": int(r["vol"]), "vr": round(float(vr), 2), "w": w, "m": mo, "q": q, "sc": int(sc), "sl": sl,
+                     "v": int(r["vol"]), "vr": round(float(vr), 2) if vr else None, "w": w, "m": mo, "q": q, "sc": int(sc), "sl": sl,
                      "tg": round(p + 1.5 * (p - sl), 2), "lv": int(ex == "NSE" and code in lv),
                      "dd": dt.date.fromisoformat(lastd).strftime("%d %b"),
                      "g": f"{code}:NSE" if ex == "NSE" else f"{code}:BOM"})
@@ -210,7 +217,7 @@ function R(){const q=$("q").value.toLowerCase(),e=$("e").value,f={p:n("p"),v:n("
  let r=D.filter(x=>(!q||(x.s+x.n).toLowerCase().includes(q))&&(!e||x.e==e)&&
   Object.entries(f).every(([k,v])=>v==null||(x[k]!=null&&x[k]>=v)));
  r.sort((a,b)=>(b[key]??-1e9)-(a[key]??-1e9));
- $("sub").textContent=`${MO()?"🟢 LIVE · auto-refresh":"⚪ Market closed"} · ${r.length} of ${D.length} stocks match · updated ${G} · v6`;
+ $("sub").textContent=`${MO()?"🟢 LIVE · auto-refresh":"⚪ Market closed"} · ${r.length} of ${D.length} stocks match · updated ${G} · v7`;
  $("t").innerHTML=r.slice(0,500).map((x,i)=>`<tr class="${i<15?'top':''}"><td><a class=lk target=_blank href="https://www.google.com/finance/quote/${x.g}"><b class="${x.d>=0?'g':'r'}">${x.s}</b></a>${i<15?'<span class=tag>#'+(i+1)+'</span>':''} <small>${x.e}${x.lv?" ● LIVE":" · EOD "+x.dd}</small><small class=nm> · ${x.n.slice(0,26)}</small>
  <td>₹${x.p.toLocaleString("en-IN")}<td>${c(x.d)}<td>${x.v.toLocaleString("en-IN")}
  <td>${x.vr??"–"}<td>${c(x.w)}<td>${c(x.m)}<td>${c(x.q)}<span class=bar style="width:${Math.min(Math.max(x.q||0,0),60)}px"></span><td>${"★".repeat(x.sc)}<small> ${x.sc}/5</small><td>${x.sl}<td>${x.tg}`).join("")}
@@ -242,14 +249,14 @@ def write_app_files():
 if __name__ == "__main__":
     s = requests.Session(); s.headers.update(UA)
     uni = nse_equity_list(s); h = update_history(s, uni)
-    if h.empty: sys.exit("No NSE/BSE data could be downloaded (the exchange may be blocking this server). Nothing published.")
     live = td = None
     try: live, td = nse_live(s)
-    except Exception as e: print("NSE live feed failed, using last official close:", e)
+    except Exception as e: print("NSE live feed failed:", e)
+    if h.empty and live is None: sys.exit("No NSE/BSE data could be downloaded (the exchange may be blocking this server). Nothing published.")
     names = pd.read_csv(NF, dtype=str) if os.path.exists(NF) else pd.DataFrame(columns=["ex", "code", "name"])
     rows = build(h, uni, names, live, td)
     if not rows: sys.exit("No stocks could be built from the data. Nothing published.")
-    TS = dt.datetime.now(IST).strftime("%d %b %Y %H:%M IST") + " · NSE + BSE official" + (" · NSE live" if live is not None else " · last close")
+    TS = dt.datetime.now(IST).strftime("%d %b %Y %H:%M IST") + " · NSE India" + (" live" if live is not None else " last close") + ("" if h.empty else " · NSE/BSE history")
     json.dump({"ts": TS, "rows": rows}, open("data.json", "w"))
     open("index.html", "w", encoding="utf-8").write(HTML.replace("__DATA__", json.dumps(rows)).replace("__TS__", TS))
     write_app_files()
