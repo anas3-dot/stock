@@ -13,7 +13,7 @@ HF, NF, UF, OF = (f"{CACHE}/{n}" for n in ("history.csv.gz", "names.csv", "unive
 COLS = ["date", "ex", "code", "sym", "prev", "open", "high", "low", "close", "vol"]
 DT = {"date": str, "ex": str, "code": str, "sym": str}
 
-ERR, T0, BUDGET = 0, time.time(), 600      # stop quickly if blocked; max 10 min of downloads per run
+ERR, T0, BUDGET, STAMP = 0, time.time(), 600, ""      # stop quickly if blocked; max 10 min of downloads per run
 
 def get(s, url):
     global ERR
@@ -101,9 +101,12 @@ def update_history(s, uni):
     return h
 
 def nse_live(s):                         # NSE live feed: Nifty Total Market (~750 stocks)
+    global STAMP
     s.headers.update({"Accept": "application/json", "Referer": "https://www.nseindia.com/market-data/live-equity-market"})
     j = s.get("https://www.nseindia.com/api/equity-stockIndices", params={"index": "NIFTY TOTAL MARKET"}, timeout=30).json()
-    td = dt.datetime.strptime(j["timestamp"][:11], "%d-%b-%Y").date()
+    STAMP = str(j.get("timestamp", ""))
+    try: td = dt.datetime.strptime(STAMP[:11], "%d-%b-%Y").date()
+    except Exception: td = dt.datetime.now(IST).date()
     rows = [{"date": td.isoformat(), "ex": "NSE", "code": d["symbol"], "sym": d["symbol"], "prev": float(d["previousClose"]),
              "open": float(d.get("open") or 0), "high": float(d.get("dayHigh") or 0), "low": float(d.get("dayLow") or 0),
              "close": float(d["lastPrice"]), "vol": float(d.get("totalTradedVolume") or 0),
@@ -217,7 +220,7 @@ function R(){const q=$("q").value.toLowerCase(),e=$("e").value,f={p:n("p"),v:n("
  let r=D.filter(x=>(!q||(x.s+x.n).toLowerCase().includes(q))&&(!e||x.e==e)&&
   Object.entries(f).every(([k,v])=>v==null||(x[k]!=null&&x[k]>=v)));
  r.sort((a,b)=>(b[key]??-1e9)-(a[key]??-1e9));
- $("sub").textContent=`${MO()?"🟢 LIVE · auto-refresh":"⚪ Market closed"} · ${r.length} of ${D.length} stocks match · updated ${G} · v7`;
+ $("sub").textContent=`${MO()?(D.some(x=>x.lv)?"🟢 LIVE · auto-refresh":"🔴 NSE live feed OFF, showing last close"):"⚪ Market closed"} · ${r.length} of ${D.length} stocks match · updated ${G} · v8`;
  $("t").innerHTML=r.slice(0,500).map((x,i)=>`<tr class="${i<15?'top':''}"><td><a class=lk target=_blank href="https://www.google.com/finance/quote/${x.g}"><b class="${x.d>=0?'g':'r'}">${x.s}</b></a>${i<15?'<span class=tag>#'+(i+1)+'</span>':''} <small>${x.e}${x.lv?" ● LIVE":" · EOD "+x.dd}</small><small class=nm> · ${x.n.slice(0,26)}</small>
  <td>₹${x.p.toLocaleString("en-IN")}<td>${c(x.d)}<td>${x.v.toLocaleString("en-IN")}
  <td>${x.vr??"–"}<td>${c(x.w)}<td>${c(x.m)}<td>${c(x.q)}<span class=bar style="width:${Math.min(Math.max(x.q||0,0),60)}px"></span><td>${"★".repeat(x.sc)}<small> ${x.sc}/5</small><td>${x.sl}<td>${x.tg}`).join("")}
@@ -256,7 +259,7 @@ if __name__ == "__main__":
     names = pd.read_csv(NF, dtype=str) if os.path.exists(NF) else pd.DataFrame(columns=["ex", "code", "name"])
     rows = build(h, uni, names, live, td)
     if not rows: sys.exit("No stocks could be built from the data. Nothing published.")
-    TS = dt.datetime.now(IST).strftime("%d %b %Y %H:%M IST") + " · NSE India" + (" live" if live is not None else " last close") + ("" if h.empty else " · NSE/BSE history")
+    TS = dt.datetime.now(IST).strftime("%d %b %Y %H:%M IST") + " · NSE India " + (f"live ({len(live)} stocks, NSE time {STAMP})" if live is not None else "LIVE FEED UNAVAILABLE, showing last close") + ("" if h.empty else " · NSE/BSE history")
     json.dump({"ts": TS, "rows": rows}, open("data.json", "w"))
     open("index.html", "w", encoding="utf-8").write(HTML.replace("__DATA__", json.dumps(rows)).replace("__TS__", TS))
     write_app_files()
