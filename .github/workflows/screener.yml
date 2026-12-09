@@ -1,43 +1,43 @@
 name: Live Screener
 on:
   schedule:
-    - cron: "*/30 3-14 * * 1-5"   # backup restart every 30 min, 8:30 AM to 8 PM IST (covers the evening official close)
+    - cron: "30-55/5 3 * * 1-5"    # every 5 min, Mon-Fri 9:00 AM to 4:00 PM IST (times below are UTC)
+    - cron: "*/5 4-9 * * 1-5"      # 9:30 AM to 3:25 PM IST
+    - cron: "0-30/5 10 * * 1-5"    # 3:30 PM to 4:00 PM IST
   workflow_dispatch:               # the Run workflow button
 concurrency:
   group: screener
-  cancel-in-progress: false
+  cancel-in-progress: false        # a running job is never killed; at most one waits behind it
 permissions:
   contents: write
-  actions: write
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 24
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: "3.11" }
-      - uses: actions/cache@v4          # keeps the downloaded NSE/BSE history between runs
+      - uses: actions/cache/restore@v4  # downloaded NSE/BSE history from earlier runs
         with:
           path: cache
           key: hist-${{ github.run_id }}
           restore-keys: hist-
       - run: pip install pandas requests numpy
-      - id: scan
+      - name: Build screener
+        id: scan
+        timeout-minutes: 18
         run: python screener.py
+      - name: Save history (even if a run stops early)
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: cache
+          key: hist-${{ github.run_id }}
       - name: Publish
+        if: steps.scan.outcome == 'success'
         run: |
           git config user.name "bot"; git config user.email "bot@users.noreply.github.com"
           git add index.html data.json manifest.json sw.js icon-192.png icon-512.png
           git commit -m "update" || echo "no change"
-          git push || { git pull --rebase -X theirs && git push; } || echo "push failed"
-      - name: Start next run (8:50 AM to 8:30 PM IST)
-        if: always()
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          D=$(TZ=Asia/Kolkata date +%u); H=$(TZ=Asia/Kolkata date +%H%M)
-          if [ "$D" -le 5 ] && [ "$H" -ge 850 ] && [ "$H" -lt 2030 ]; then
-            if [ "${{ steps.scan.outcome }}" = "success" ] && [ "$H" -lt 1600 ]; then sleep 120; else sleep 600; fi
-            gh workflow run screener.yml --ref ${{ github.ref_name }}
-          fi
+          git push || { git pull --rebase -X theirs && git push; }
