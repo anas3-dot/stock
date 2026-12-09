@@ -15,7 +15,7 @@ HF, NF, UF, OF = (f"{CACHE}/{n}" for n in ("history.csv.gz", "names.csv", "unive
 COLS = ["date", "ex", "code", "sym", "prev", "open", "high", "low", "close", "vol"]
 DT = {"date": str, "ex": str, "code": str, "sym": str}
 
-ERR, T0, BUDGET = 0, time.time(), 600      # stop quickly if blocked; max 10 min of downloads per run
+ERR, T0, BUDGET = 0, time.time(), 420      # stop quickly if blocked; max 10 min of downloads per run
 
 def get(s, url):
     global ERR
@@ -108,11 +108,15 @@ def nse_live(s):                         # NSE live feed: Nifty Total Market (~7
     for k in range(3):                   # NSE needs fresh cookies; retry a few times
         try:
             s.get("https://www.nseindia.com/market-data/live-equity-market", timeout=20)
-            j = s.get("https://www.nseindia.com/api/equity-stockIndices", params={"index": "NIFTY TOTAL MARKET"}, timeout=30).json()
-            if j.get("data"): break
-        except Exception as e: last = e
-        time.sleep(2 + 3 * k)
-    if not j or not j.get("data"): raise ValueError(f"NSE live feed empty ({last})")
+            r = s.get("https://www.nseindia.com/api/equity-stockIndices", params={"index": "NIFTY TOTAL MARKET"}, timeout=30)
+            if r.status_code != 200: last = f"HTTP {r.status_code}"
+            else:
+                j = r.json()
+                if j.get("data"): break
+                last = "empty reply"
+        except Exception as e: last = type(e).__name__
+        j = None; time.sleep(2 + 3 * k)
+    if not j or not j.get("data"): raise ValueError(last or "no data")
     td = dt.datetime.strptime(j["timestamp"][:11], "%d-%b-%Y").date()
     rows = [{"date": td.isoformat(), "ex": "NSE", "code": d["symbol"], "sym": d["symbol"], "prev": float(d["previousClose"]),
              "open": float(d.get("open") or 0), "high": float(d.get("dayHigh") or 0), "low": float(d.get("dayLow") or 0),
@@ -122,9 +126,9 @@ def nse_live(s):                         # NSE live feed: Nifty Total Market (~7
     if len(rows) < 100: raise ValueError("too little data from NSE")
     return pd.DataFrame(rows), td
 
-# ---------------- Google Finance fallback: every stock the NSE live feed does not cover ----------------
-GBUDGET, GMAX, GWORK = 300, 3000, 10     # max 5 min, max 3000 stocks, 10 parallel downloads
-_tl = threading.local(); _gl = threading.Lock(); GST = {"ok": 0, "bad": 0, "run": 0}
+# ---------------- fallback quotes for stocks the NSE live feed does not cover: Yahoo (with volume), then Google Finance ----------------
+GWORK, DIAG = 10, {}
+_tl = threading.local(); _gl = threading.Lock()
 
 def g_num(x):
     try: return float(re.sub(r"[^\d.]", "", x))
@@ -144,45 +148,67 @@ def g_parse(html):
     m = re.search(r'data-last-normal-market-timestamp="(\d+)"', html)
     return price, prev, hi, lo, (int(m.group(1)) if m else None)
 
-def g_one(it):
+def mk_row(it, price, prev, hi, lo, vol, d, src):
     ex, code, sym, last_close = it
-    if time.time() - T0G > GBUDGET or GST["run"] >= 40: return None
+    prev = prev or last_close
+    if not price or not prev or d is None: return None
+    if not (0.4 < price / prev < 2.5) or not (0.7 < prev / last_close < 1.43): return None   # wrong page / parse error
+    return {"date": d.isoformat(), "ex": ex, "code": code, "sym": sym, "prev": prev, "open": price, "high": hi or price,
+            "low": lo or price, "close": price, "vol": float(vol) if vol else float("nan"), "pc30": None, "name": None, "src": src}
+
+def sess():
     if not hasattr(_tl, "s"):
-        _tl.s = requests.Session(); _tl.s.headers.update({**UA, "Cookie": "CONSENT=YES+cb; SOCS=CAI"})
+        _tl.s = requests.Session(); _tl.s.headers.update({**UA, "Accept": "application/json,text/html", "Cookie": "CONSENT=YES+cb; SOCS=CAI"})
+    return _tl.s
+
+def y_one(it, ST):                       # Yahoo chart: price, previous close, day range AND today's volume
+    if time.time() - ST["t0"] > ST["budget"] or ST["run"] >= 40: return None
+    ex, code, sym, _ = it
+    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{quote(sym if ex == 'NSE' else code, safe='')}.{'NS' if ex == 'NSE' else 'BO'}?interval=1d&range=5d"
+    try:
+        j = sess().get(url, timeout=(6, 15)).json()["chart"]["result"][0]
+        m = j["meta"]; price = m.get("regularMarketPrice"); d = dt.datetime.fromtimestamp(m["regularMarketTime"], IST).date()
+        prev = next((c for t, c in zip(reversed(j["timestamp"]), reversed(j["indicators"]["quote"][0]["close"]))
+                     if c and dt.datetime.fromtimestamp(t, IST).date() < d), None)
+        res = (price, prev, m.get("regularMarketDayHigh"), m.get("regularMarketDayLow"), m.get("regularMarketVolume"), d)
+    except Exception: res = None
+    with _gl:
+        if not res or not res[0]: ST["bad"] += 1; ST["run"] += 1; return None
+        ST["ok"] += 1; ST["run"] = 0
+    return mk_row(it, *res, "Y")
+
+def g_one(it, ST):                       # Google Finance page: price only (no volume there)
+    if time.time() - ST["t0"] > ST["budget"] or ST["run"] >= 40: return None
+    ex, code, sym, _ = it
     url = f"https://www.google.com/finance/quote/{quote(sym if ex == 'NSE' else code, safe='')}:{'NSE' if ex == 'NSE' else 'BOM'}?hl=en"
     try:
-        r = _tl.s.get(url, timeout=(6, 15))
-        res = g_parse(r.text) if r.status_code == 200 else (None,) * 5
-    except Exception: res = (None,) * 5
-    price, prev, hi, lo, ts = res
+        r = sess().get(url, timeout=(6, 15)); price, prev, hi, lo, ts = g_parse(r.text) if r.status_code == 200 else (None,) * 5
+    except Exception: price = prev = hi = lo = ts = None
     with _gl:
-        if not price: GST["bad"] += 1; GST["run"] += 1; return None
-        GST["ok"] += 1; GST["run"] = 0
-    prev = prev or last_close
-    if not prev or not (0.4 < price / prev < 2.5) or not (0.7 < prev / last_close < 1.43): return None   # wrong page / parse error
+        if not price: ST["bad"] += 1; ST["run"] += 1; return None
+        ST["ok"] += 1; ST["run"] = 0
     if ts: d = dt.datetime.fromtimestamp(ts, IST).date()
     else:
         n = dt.datetime.now(IST); d = n.date() if n.weekday() < 5 and n.hour * 60 + n.minute >= 555 else None
-    if d is None: return None
-    return {"date": d.isoformat(), "ex": ex, "code": code, "sym": sym, "prev": prev, "open": price,
-            "high": hi or price, "low": lo or price, "close": price, "vol": float("nan"), "pc30": None, "name": None, "src": "G"}
+    return mk_row(it, price, prev, hi, lo, None, d, "G")
 
-def google_fill(h, live):
-    """Today's price for stocks missing from the NSE live feed (Google Finance has no volume, so volume stays blank)."""
-    global T0G
-    T0G = time.time()
+def quote_fill(h, live, fn, label, budget, gmax):
+    """Today's price for every stock still without a live price, most traded first."""
     eod = h["date"].max(); x = h[h["date"] == eod]
-    if live is not None: x = x[~((x["ex"] == "NSE") & x["code"].isin(set(live["code"])))]
-    x = x.assign(t=x["close"] * x["vol"].fillna(0)).sort_values("t", ascending=False).head(GMAX)
-    items = [(r.ex, r.code, r.sym, r.close) for r in x.itertuples()]
-    print(f"Google Finance: fetching {len(items)} stocks not covered by the NSE live feed")
-    with ThreadPoolExecutor(GWORK) as ex_: out = [o for o in ex_.map(g_one, items) if o]
-    print(f"Google Finance: {GST['ok']} pages read, {GST['bad']} failed, {len(out)} fresh prices used")
+    if live is not None and len(live):
+        got = set(zip(live["ex"], live["code"].astype(str)))
+        x = x[[(a, str(b)) not in got for a, b in zip(x["ex"], x["code"])]]
+    x = x.assign(t=x["close"] * x["vol"].fillna(0)).sort_values("t", ascending=False).head(gmax)
+    items = [(r.ex, str(r.code), r.sym, r.close) for r in x.itertuples()]
+    ST = {"ok": 0, "bad": 0, "run": 0, "t0": time.time(), "budget": budget}
+    print(f"{label}: trying {len(items)} stocks")
+    with ThreadPoolExecutor(GWORK) as p: out = [o for o in p.map(lambda it: fn(it, ST), items) if o]
+    DIAG[label] = f"{len(out)} fresh, {ST['ok']} read, {ST['bad']} failed" + (" (blocked, stopped)" if ST["run"] >= 40 else "")
+    print(label, DIAG[label])
     if not out: return live
-    g = pd.DataFrame(out)
-    g = g[g["date"] > eod]
-    if live is not None and len(g): g = g[g["date"] >= live["date"].max()]
-    return pd.concat([live, g], ignore_index=True) if live is not None else g
+    g = pd.DataFrame(out); g = g[g["date"] > eod]
+    if live is not None and len(live) and len(g): g = g[g["date"] >= live["date"].max()]
+    return pd.concat([live, g], ignore_index=True) if (live is not None and len(live)) else g
 
 def build(h, uni, names, live=None, td=None):
     h = h[(h["prev"] > 0) & (h["close"] > 0)]
@@ -191,7 +217,7 @@ def build(h, uni, names, live=None, td=None):
         nw = live[live["date"] > eod_last]
         if len(nw):
             h = pd.concat([h, nw[COLS]], ignore_index=True)
-            lv = {(r.ex, str(r.code)): (2 if r.src == "G" else 1) for r in nw.itertuples()}
+            lv = {(r.ex, str(r.code)): {"G": 2, "Y": 3}.get(r.src, 1) for r in nw.itertuples()}
     dates = sorted(h["date"].unique())
     nm = {("NSE", r.symbol): r.name for r in uni.itertuples()}
     nm.update({(r.ex, str(r.code)): r.name for r in names.itertuples()})
@@ -258,7 +284,7 @@ summary{list-style:none}summary::-webkit-details-marker{display:none}
 @media(max-width:600px){body{padding:12px}th,td{padding:8px 7px;font-size:12px}.nm{display:none}h1{font-size:22px}tr.top td{font-size:13px}}
 a.lk{text-decoration:none}
 </style>
-<h1>📈 NSE + BSE Screener</h1><div class=sub id=sub></div>
+<h1>📈 NSE + BSE Screener</h1><div class=sub id=sub></div><div class=sub id=dg style="font-size:11px"></div>
 <div class=chips>
 <span class=chip onclick="P({d:0,w:0,m:0,q:0})">🚀 Up in all timeframes</span>
 <span class=chip onclick="P({d:0,vr:2})">🔊 Volume shockers</span>
@@ -267,7 +293,7 @@ a.lk{text-decoration:none}
 <span class=chip onclick="P({w:3,m:8,q:15,sort:'q'})">🔥 High Growth Spotlight</span>
 <span class=chip onclick="P({sc:4,p:20,v:100000,vr:1,sort:'sc'})">🌙 BTST Calls</span>
 <span class=chip onclick="P({})">✖ Reset</span></div>
-<div class=sub style="font-size:12px">BTST score (max 5): day gain 1.5%+, volume 1.5x average, close in top 20% of day range, close above 20-day high, close above 20-day average with positive week. SL = day low, Target = 1.5x risk. Top 15 stocks of your current filter and sort are shown in green boxes (#1 to #15). Tap a stock name to cross-check on Google Finance. LIVE = NSE live feed, LIVE (Google) = price from Google Finance (volume not available there, shown as a dash), EOD = last official close. Rule-based screen only, not investment advice.</div><details id=fd open><summary class=chip style="display:inline-block;margin-bottom:10px">⚙ Filters</summary><div class=f>
+<div class=sub style="font-size:12px">BTST score (max 5): day gain 1.5%+, volume 1.5x average, close in top 20% of day range, close above 20-day high, close above 20-day average with positive week. SL = day low, Target = 1.5x risk. Top 15 stocks of your current filter and sort are shown in green boxes (#1 to #15). Tap a stock name to cross-check on Google Finance. LIVE = NSE live feed, LIVE (Yahoo) = backup source with volume, LIVE (Google) = last-resort price source (no volume, shown as a dash), EOD = last official close. Rule-based screen only, not investment advice.</div><details id=fd open><summary class=chip style="display:inline-block;margin-bottom:10px">⚙ Filters</summary><div class=f>
 <label>Search<input id=q placeholder="symbol / name"></label>
 <label>Exchange<select id=e><option value="">All</option><option>NSE</option><option>BSE</option></select></label>
 <label>Min price ₹<input id=p type=number></label><label>Min volume<input id=v type=number></label>
@@ -293,15 +319,15 @@ function R(){const q=$("q").value.toLowerCase(),e=$("e").value,f={p:n("p"),v:n("
  let r=D.filter(x=>(!q||(x.s+x.n).toLowerCase().includes(q))&&(!e||x.e==e)&&
   Object.entries(f).every(([k,v])=>v==null||(x[k]!=null&&x[k]>=v)));
  r.sort((a,b)=>(b[key]??-1e9)-(a[key]??-1e9));
- $("sub").textContent=`${MO()?"🟢 LIVE · auto-refresh":"⚪ Market closed"} · ${r.length} of ${D.length} stocks match · updated ${G}${ST?` · live: ${ST.nse} NSE + ${ST.g} Google, ${ST.eod} end-of-day`:""} · v8`;
- $("t").innerHTML=r.slice(0,500).map((x,i)=>`<tr class="${i<15?'top':''}"><td><a class=lk target=_blank href="https://www.google.com/finance/quote/${x.g}"><b class="${x.d>=0?'g':'r'}">${x.s}</b></a>${i<15?'<span class=tag>#'+(i+1)+'</span>':''} <small>${x.e}${x.lv==1?" ● LIVE":x.lv==2?" ● LIVE (Google)":" · EOD "+x.dd}</small><small class=nm> · ${x.n.slice(0,26)}</small>
+ $("sub").textContent=`${MO()?"🟢 LIVE · auto-refresh":"⚪ Market closed"} · ${r.length} of ${D.length} stocks match · updated ${G}${ST?` · live: ${ST.nse} NSE + ${ST.y||0} Yahoo + ${ST.g} Google, ${ST.eod} end-of-day`:""} · v9`;
+ $("t").innerHTML=r.slice(0,500).map((x,i)=>`<tr class="${i<15?'top':''}"><td><a class=lk target=_blank href="https://www.google.com/finance/quote/${x.g}"><b class="${x.d>=0?'g':'r'}">${x.s}</b></a>${i<15?'<span class=tag>#'+(i+1)+'</span>':''} <small>${x.e}${x.lv==1?" ● LIVE":x.lv==2?" ● LIVE (Google)":x.lv==3?" ● LIVE (Yahoo)":" · EOD "+x.dd}</small><small class=nm> · ${x.n.slice(0,26)}</small>
  <td>₹${x.p.toLocaleString("en-IN")}<td>${c(x.d)}<td>${x.v==null?"<small>–</small>":x.v.toLocaleString("en-IN")}
  <td>${x.vr??"–"}<td>${c(x.w)}<td>${c(x.m)}<td>${c(x.q)}<span class=bar style="width:${Math.min(Math.max(x.q||0,0),60)}px"></span><td>${"★".repeat(x.sc)}<small> ${x.sc}/5</small><td>${x.sl}<td>${x.tg}`).join("")}
 document.querySelectorAll("th").forEach((h,i)=>h.onclick=()=>{const k=[0,"p","d","v","vr","w","m","q","sc"][i];if(k){$("s").value=k;R()}});
 P({d:0,w:0,m:0,q:0});
 if(innerWidth<700)$("fd").open=false;
 function MO(){const t=new Date(Date.now()+(new Date().getTimezoneOffset()+330)*60000),m=t.getHours()*60+t.getMinutes();return t.getDay()>0&&t.getDay()<6&&m>=555&&m<=930}
-async function L(){try{const r=await fetch("data.json?t="+Date.now(),{cache:"no-store"});const j=await r.json();D=j.rows;G=j.ts;ST=j.st||null;R()}catch(e){}}
+async function L(){try{const r=await fetch("data.json?t="+Date.now(),{cache:"no-store"});const j=await r.json();D=j.rows;G=j.ts;ST=j.st||null;$("dg").textContent=j.diag?"Data check: "+Object.entries(j.diag).map(([k,v])=>k+" = "+v).join(" | "):"";R()}catch(e){}}
 setInterval(L,120000);document.addEventListener("visibilitychange",()=>{if(!document.hidden)L()});L();
 if("serviceWorker" in navigator)navigator.serviceWorker.register("sw.js");
 </script>"""
@@ -326,19 +352,22 @@ if __name__ == "__main__":
     s = requests.Session(); s.headers.update(UA)
     uni = nse_equity_list(s); h = update_history(s, uni)
     live = td = None
-    try: live, td = nse_live(s)
-    except Exception as e: print("NSE live feed failed:", e)
+    try: live, td = nse_live(s); DIAG["NSE live"] = f"ok, {len(live)} stocks"
+    except Exception as e: print("NSE live feed failed:", e); DIAG["NSE live"] = f"FAILED ({str(e)[:60]})"
+    DIAG["official data up to"] = h["date"].max() if not h.empty else "none"
+    if ERR >= 6: DIAG["NSE/BSE files"] = "blocked or not responding"
     if h.empty and live is None: sys.exit("No NSE/BSE data could be downloaded (the exchange may be blocking this server). Nothing published.")
     names = pd.read_csv(NF, dtype=str) if os.path.exists(NF) else pd.DataFrame(columns=["ex", "code", "name"])
     if not h.empty:
-        try: live = google_fill(h, live)
-        except Exception as e: print("Google Finance step failed:", e)
+        for lab, fn, bud, mx in (("Yahoo", y_one, 120, 1500), ("Google", g_one, 90, 1500)):
+            try: live = quote_fill(h, live, fn, lab, bud, mx)
+            except Exception as e: print(lab, "step failed:", e); DIAG[lab] = f"failed ({str(e)[:60]})"
     rows = build(h, uni, names, live, td)
     if not rows: sys.exit("No stocks could be built from the data. Nothing published.")
     TS = dt.datetime.now(IST).strftime("%d %b %Y %H:%M IST") + " · NSE India" + (" live" if any(r["lv"] for r in rows) else " last close") + ("" if h.empty else " · NSE/BSE history")
-    st = {"nse": sum(r["lv"] == 1 for r in rows), "g": sum(r["lv"] == 2 for r in rows), "eod": sum(r["lv"] == 0 for r in rows)}
-    json.dump({"ts": TS, "st": st, "rows": rows}, open("data.json", "w"))
+    st = {"nse": sum(r["lv"] == 1 for r in rows), "g": sum(r["lv"] == 2 for r in rows), "y": sum(r["lv"] == 3 for r in rows), "eod": sum(r["lv"] == 0 for r in rows)}
+    json.dump({"ts": TS, "st": st, "diag": DIAG, "rows": rows}, open("data.json", "w"))
     open("index.html", "w", encoding="utf-8").write(HTML.replace("__DATA__", json.dumps(rows)).replace("__TS__", TS))
     write_app_files()
-    print(f"Done: {len(rows)} stocks (NSE live {st['nse']}, Google {st['g']}, end-of-day only {st['eod']}) -> index.html")
+    print(f"Done: {len(rows)} stocks (NSE live {st['nse']}, Yahoo {st['y']}, Google {st['g']}, end-of-day only {st['eod']}) {DIAG} -> index.html")
     if not os.getenv("CI"): webbrowser.open("index.html")
