@@ -26,12 +26,23 @@ def get(s, url):
     except Exception: ERR += 1
     return None
 
+def csv_text(r, key, what):
+    """CSV text from the real header line onward; None (with a printed hint) if the reply is not the expected file."""
+    global ERR
+    lines = r.text.splitlines()
+    k = next((i for i, l in enumerate(lines[:30]) if key in l and l.count(",") >= 5), None)
+    if k is None:
+        ERR += 1; print(f"{what}: unexpected reply, first 200 chars: {r.text[:200]!r}"); return None
+    return "\n".join(lines[k:])
+
 def num(x, c): return pd.to_numeric(x[c].astype(str).str.strip(), errors="coerce")
 
 def nse_bhav(s, d):                      # all NSE equities, one day (official)
     r = get(s, f"https://nsearchives.nseindia.com/products/content/sec_bhavdata_full_{d:%d%m%Y}.csv")
     if r is None: return None
-    x = pd.read_csv(io.StringIO(r.text)); x.columns = [c.strip() for c in x.columns]
+    t = csv_text(r, "SYMBOL", "NSE daily file")
+    if t is None: return None
+    x = pd.read_csv(io.StringIO(t)); x.columns = [c.strip() for c in x.columns]
     x = x[x["SERIES"].astype(str).str.strip() == "EQ"]
     sym = x["SYMBOL"].astype(str).str.strip()
     out = pd.DataFrame({"date": d.isoformat(), "ex": "NSE", "code": sym, "sym": sym, "prev": num(x, "PREV_CLOSE"),
@@ -42,7 +53,9 @@ def nse_bhav(s, d):                      # all NSE equities, one day (official)
 def bse_bhav(s, d, skip):                # BSE-only equities, one day (official)
     r = get(s, f"https://www.bseindia.com/download/BhavCopy/Equity/BhavCopy_BSE_CM_0_0_0_{d:%Y%m%d}_F_0000.CSV")
     if r is None: return None
-    x = pd.read_csv(io.StringIO(r.text)); x.columns = [c.strip() for c in x.columns]
+    t = csv_text(r, "FinInstrmId", "BSE daily file")
+    if t is None: return None
+    x = pd.read_csv(io.StringIO(t)); x.columns = [c.strip() for c in x.columns]
     if "FinInstrmTp" in x: x = x[x["FinInstrmTp"].astype(str).str.strip() == "STK"]
     x = x[~x["ISIN"].isin(skip)]
     out = pd.DataFrame({"date": d.isoformat(), "ex": "BSE", "code": x["FinInstrmId"].astype(str).str.strip(),
