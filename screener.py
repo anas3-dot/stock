@@ -1,7 +1,7 @@
 """
-NSE + BSE Auto Screener -> index.html + data.json
+NSE + BSE Auto Screener  ->  index.html + data.json
 Data: official NSE / BSE bhavcopy (exchange-adjusted previous close) + NSE live feed. No Yahoo.
-Install: pip install pandas requests numpy
+Install:  pip install pandas requests numpy
 """
 import io, json, os, re, sys, time, bisect, threading, webbrowser, datetime as dt, requests, numpy as np, pandas as pd
 from urllib.parse import quote
@@ -15,7 +15,7 @@ HF, NF, UF, OF = (f"{CACHE}/{n}" for n in ("history.csv.gz", "names.csv", "unive
 COLS = ["date", "ex", "code", "sym", "prev", "open", "high", "low", "close", "vol"]
 DT = {"date": str, "ex": str, "code": str, "sym": str}
 
-ERR, T0, BUDGET = 0, time.time(), 420 # stop quickly if blocked; max 10 min of downloads per run
+ERR, T0, BUDGET = 0, time.time(), 420      # stop quickly if blocked; max 10 min of downloads per run
 
 def get(s, url):
     global ERR
@@ -39,7 +39,7 @@ def csv_text(r, key, what):
 
 def num(x, c): return pd.to_numeric(x[c].astype(str).str.strip(), errors="coerce")
 
-def nse_bhav(s, d): # all NSE equities, one day (official)
+def nse_bhav(s, d):                      # all NSE equities, one day (official)
     r = get(s, f"https://nsearchives.nseindia.com/products/content/sec_bhavdata_full_{d:%d%m%Y}.csv")
     if r is None: return None
     t = csv_text(r, "SYMBOL", "NSE daily file")
@@ -52,7 +52,7 @@ def nse_bhav(s, d): # all NSE equities, one day (official)
                         "close": num(x, "CLOSE_PRICE"), "vol": num(x, "TTL_TRD_QNTY")})
     return out.dropna(subset=["prev", "close"])
 
-def bse_bhav(s, d, skip): # BSE-only equities, one day (official)
+def bse_bhav(s, d, skip):                # BSE-only equities, one day (official)
     r = get(s, f"https://www.bseindia.com/download/BhavCopy/Equity/BhavCopy_BSE_CM_0_0_0_{d:%Y%m%d}_F_0000.CSV")
     if r is None: return None
     t = csv_text(r, "FinInstrmId", "BSE daily file")
@@ -91,7 +91,7 @@ def update_history(s, uni):
         if d.weekday() > 4 or d.isoformat() in have or d.isoformat() in hol: continue
         a, c = nse_bhav(s, d), bse_bhav(b, d, skip)
         if a is None:
-            if c is None and i >= 3: maybe.add(d.isoformat()) # looks like a market holiday
+            if c is None and i >= 3: maybe.add(d.isoformat())      # looks like a market holiday
             continue
         new.append(a[COLS])
         if c is not None: new.append(c[COLS]); nm.append(c[["ex", "code", "name"]])
@@ -102,7 +102,7 @@ def update_history(s, uni):
     if nm: pd.concat([names] + nm).drop_duplicates(["ex", "code"], keep="last").to_csv(NF, index=False)
     return h
 
-def nse_live(s): # NSE live feed (works only if NSE lets the server in)
+def nse_live(s):                         # NSE live feed (works only if NSE lets the server in)
     s.headers.update({"Accept": "application/json", "Referer": "https://www.nseindia.com/market-data/live-equity-market"})
     try: s.get("https://www.nseindia.com/market-data/live-equity-market", timeout=20)
     except Exception: pass
@@ -120,7 +120,7 @@ def nse_live(s): # NSE live feed (works only if NSE lets the server in)
                          "open": float(d.get("open") or 0), "high": float(d.get("dayHigh") or 0), "low": float(d.get("dayLow") or 0),
                          "close": float(d["lastPrice"]), "vol": float(d.get("totalTradedVolume") or 0),
                          "pc30": d.get("perChange30d"), "name": (d.get("meta") or {}).get("companyName"), "src": "N"})
-        if len(rows) >= 700: break # Total Market already covers the rest
+        if len(rows) >= 700: break       # Total Market already covers the rest
     if len(rows) < 100: raise ValueError("; ".join(why)[:90] or "too little data")
     return pd.DataFrame(rows), td
 
@@ -150,7 +150,7 @@ def mk_row(it, price, prev, hi, lo, vol, d, src):
     ex, code, sym, last_close = it
     prev = prev or last_close
     if not price or not prev or d is None: return None
-    if not (0.4 < price / prev < 2.5) or not (0.7 < prev / last_close < 1.43): return None # wrong page / parse error
+    if not (0.4 < price / prev < 2.5) or not (0.7 < prev / last_close < 1.43): return None   # wrong page / parse error
     return {"date": d.isoformat(), "ex": ex, "code": code, "sym": sym, "prev": prev, "open": price, "high": hi or price,
             "low": lo or price, "close": price, "vol": float(vol) if vol else float("nan"), "pc30": None, "name": None, "src": src}
 
@@ -159,12 +159,12 @@ def sess():
         _tl.s = requests.Session(); _tl.s.headers.update({**UA, "Accept": "application/json,text/html", "Cookie": "CONSENT=YES+cb; SOCS=CAI"})
     return _tl.s
 
-def g_one(it, ST): # Google Finance page: price only (no volume there)
+def g_one(it, ST):                       # Google Finance page: price only (no volume there)
     if time.time() - ST["t0"] > ST["budget"] or ST["run"] >= 40: return None
     ex, code, sym, _ = it
     url = f"https://www.google.com/finance/quote/{quote(sym if ex == 'NSE' else code, safe='')}:{'NSE' if ex == 'NSE' else 'BOM'}?hl=en"
     price = prev = hi = lo = ts = None; why = ""
-    time.sleep(0.15) # go gently, Google blocks fast crawlers
+    time.sleep(0.15)                     # go gently, Google blocks fast crawlers
     try:
         r = sess().get(url, timeout=(6, 15))
         if r.status_code != 200: why = f"HTTP {r.status_code}"
@@ -212,7 +212,7 @@ def tv_fill(h, live):
         d = out.get((r.ex, norm(r.sym))) or out.get((r.ex, norm(r.code)))
         if not d or not d.get("close"): continue
         price = float(d["close"]); prev = price - float(d.get("change_abs") or 0)
-        if abs(price - r.close) < 0.006 and abs(prev - r.prev) < 0.006: continue # same session as the official data, nothing new
+        if abs(price - r.close) < 0.006 and abs(prev - r.prev) < 0.006: continue     # same session as the official data, nothing new
         o = mk_row((r.ex, str(r.code), r.sym, r.close), price, prev, d.get("high"), d.get("low"), d.get("volume"), n.date(), "T")
         if o: rows.append(o)
     DIAG["TradingView"] = f"{len(rows)} fresh of {len(out)} listed" + (", 15-min delayed" if "delayed" in mode else (", real-time" if mode else ""))
@@ -243,7 +243,7 @@ def quote_fill(h, live, fn, label, budget, gmax):
 def build(h, uni, names, live=None, td=None):
     h = h[(h["prev"] > 0) & (h["close"] > 0)]
     eod_last, lv = (h["date"].max() if len(h) else ""), {}
-    if live is not None and len(live): # today's live candle (NSE feed or Google Finance)
+    if live is not None and len(live):                     # today's live candle (NSE feed or Google Finance)
         nw = live[live["date"] > eod_last]
         if len(nw):
             h = pd.concat([h, nw[COLS]], ignore_index=True)
@@ -258,7 +258,7 @@ def build(h, uni, names, live=None, td=None):
     rows = []
     for (ex, code), g in h.groupby(["ex", "code"], sort=False):
         g = g.sort_values("date"); lastd = g["date"].iloc[-1]
-        if lastd < eod_last: continue # did not trade recently: skip stale stock
+        if lastd < eod_last: continue                      # did not trade recently: skip stale stock
         dl = dates[:bisect.bisect_right(dates, lastd)]
         r, ds, ratio = g.iloc[-1], g["date"].values, (g["close"] / g["prev"]).values
         def ret(n):
@@ -272,7 +272,7 @@ def build(h, uni, names, live=None, td=None):
         hi20 = g["high"].values[prior].max() if prior.any() else r["high"]
         d1, w, mo, q = ret(1), ret(5), ret(21), ret(63)
         lr = lrow.get(code) if ex == "NSE" else None
-        if mo is None and lr is not None and pd.notna(lr.pc30): mo = round(float(lr.pc30), 2) # NSE's own 30-day change
+        if mo is None and lr is not None and pd.notna(lr.pc30): mo = round(float(lr.pc30), 2)   # NSE's own 30-day change
         sc = sum([d1 >= 1.5, (vr or 0) >= 1.5, cp >= 0.8, r["close"] > hi20,
                   r["close"] > g["close"].values[l20].mean() and (w or 0) > 0])
         p, sl = float(r["close"]), round(float(r["low"]), 2)
@@ -314,7 +314,7 @@ summary{list-style:none}summary::-webkit-details-marker{display:none}
 @media(max-width:600px){body{padding:12px}th,td{padding:8px 7px;font-size:12px}.nm{display:none}h1{font-size:22px}tr.top td{font-size:13px}}
 a.lk{text-decoration:none}
 </style>
-<h1>📈 NSE + BSE Screener</h1><div class=sub id=sub></div><div class=sub id=dg style="font-size:11px"></div>
+<h1>📈 NSE + BSE Screener</h1><div class=sub id=sub></div><div class=sub id=dg hidden style="font-size:11px"></div>
 <div class=chips>
 <span class=chip onclick="P({d:0,w:0,m:0,q:0})">🚀 Up in all timeframes</span>
 <span class=chip onclick="P({d:0,vr:2})">🔊 Volume shockers</span>
@@ -323,7 +323,7 @@ a.lk{text-decoration:none}
 <span class=chip onclick="P({w:3,m:8,q:15,sort:'q'})">🔥 High Growth Spotlight</span>
 <span class=chip onclick="P({sc:4,p:20,v:100000,vr:1,sort:'sc'})">🌙 BTST Calls</span>
 <span class=chip onclick="P({})">✖ Reset</span></div>
-<div class=sub style="font-size:12px">BTST score (max 5): day gain 1.5%+, volume 1.5x average, close in top 20% of day range, close above 20-day high, close above 20-day average with positive week. SL = day low, Target = 1.5x risk. Top 15 stocks of your current filter and sort are shown in green boxes (#1 to #15). Tap a stock name to cross-check on Google Finance. LIVE = NSE live feed, LIVE (TradingView) = main live source with volume, LIVE (Google) = last-resort price (no volume, shown as a dash), EOD = last official close. Rule-based screen only, not investment advice.</div><details id=fd open><summary class=chip style="display:inline-block;margin-bottom:10px">⚙ Filters</summary><div class=f>
+<details id=fd open><summary class=chip style="display:inline-block;margin-bottom:10px">⚙ Filters</summary><div class=f>
 <label>Search<input id=q placeholder="symbol / name"></label>
 <label>Exchange<select id=e><option value="">All</option><option>NSE</option><option>BSE</option></select></label>
 <label>Min price ₹<input id=p type=number></label><label>Min volume<input id=v type=number></label>
@@ -349,13 +349,15 @@ function R(){const q=$("q").value.toLowerCase(),e=$("e").value,f={p:n("p"),v:n("
  let r=D.filter(x=>(!q||(x.s+x.n).toLowerCase().includes(q))&&(!e||x.e==e)&&
   Object.entries(f).every(([k,v])=>v==null||(x[k]!=null&&x[k]>=v)));
  r.sort((a,b)=>(b[key]??-1e9)-(a[key]??-1e9));
- $("sub").textContent=`${MO()?"🟢 LIVE · auto-refresh":"⚪ Market closed"} · ${r.length} of ${D.length} stocks match · updated ${G}${ST?` · live: ${ST.nse} NSE + ${ST.t||0} TradingView + ${ST.g} Google, ${ST.eod} end-of-day`:""} · v11`;
+ $("sub").textContent=`${MO()?"🟢 LIVE · auto-refresh":"⚪ Market closed"} · ${r.length} of ${D.length} stocks match · updated ${T(G)} · v12`;
  $("t").innerHTML=r.slice(0,500).map((x,i)=>`<tr class="${i<15?'top':''}"><td><a class=lk target=_blank href="https://www.google.com/finance/quote/${x.g}"><b class="${x.d>=0?'g':'r'}">${x.s}</b></a>${i<15?'<span class=tag>#'+(i+1)+'</span>':''} <small>${x.e}${x.lv==1?" ● LIVE":x.lv==2?" ● LIVE (Google)":x.lv==3?" ● LIVE (TradingView)":" · EOD "+x.dd}</small><small class=nm> · ${x.n.slice(0,26)}</small>
  <td>₹${x.p.toLocaleString("en-IN")}<td>${c(x.d)}<td>${x.v==null?"<small>–</small>":x.v.toLocaleString("en-IN")}
  <td>${x.vr??"–"}<td>${c(x.w)}<td>${c(x.m)}<td>${c(x.q)}<span class=bar style="width:${Math.min(Math.max(x.q||0,0),60)}px"></span><td>${"★".repeat(x.sc)}<small> ${x.sc}/5</small><td>${x.sl}<td>${x.tg}`).join("")}
 document.querySelectorAll("th").forEach((h,i)=>h.onclick=()=>{const k=[0,"p","d","v","vr","w","m","q","sc"][i];if(k){$("s").value=k;R()}});
 P({d:0,w:0,m:0,q:0});
 if(innerWidth<700)$("fd").open=false;
+function T(g){const m=/^(.*?) (\\d\\d):(\\d\\d) IST/.exec(g||"");if(!m)return g;let h=+m[2];const p=h>=12?"PM":"AM";h=h%12||12;return m[1]+" "+h+":"+m[3]+" "+p+" IST"}
+$("sub").onclick=()=>{$("dg").hidden=!$("dg").hidden};
 function MO(){const t=new Date(Date.now()+(new Date().getTimezoneOffset()+330)*60000),m=t.getHours()*60+t.getMinutes();return t.getDay()>0&&t.getDay()<6&&m>=555&&m<=930}
 async function L(){try{const r=await fetch("data.json?t="+Date.now(),{cache:"no-store"});const j=await r.json();D=j.rows;G=j.ts;ST=j.st||null;$("dg").textContent=j.diag?"Data check: "+Object.entries(j.diag).map(([k,v])=>k+" = "+v).join(" | "):"";R()}catch(e){}}
 setInterval(L,120000);document.addEventListener("visibilitychange",()=>{if(!document.hidden)L()});L();
@@ -396,7 +398,7 @@ if __name__ == "__main__":
             except Exception as e: print(lab, "step failed:", e); DIAG[lab] = f"failed ({str(e)[:60]})"
     rows = build(h, uni, names, live, td)
     if not rows: sys.exit("No stocks could be built from the data. Nothing published.")
-    TS = dt.datetime.now(IST).strftime("%d %b %Y %H:%M IST") + " · NSE India" + (" live" if any(r["lv"] for r in rows) else " last close") + ("" if h.empty else " · NSE/BSE history")
+    TS = dt.datetime.now(IST).strftime("%d %b %Y %H:%M IST")
     st = {"nse": sum(r["lv"] == 1 for r in rows), "g": sum(r["lv"] == 2 for r in rows), "t": sum(r["lv"] == 3 for r in rows), "eod": sum(r["lv"] == 0 for r in rows)}
     json.dump({"ts": TS, "st": st, "diag": DIAG, "rows": rows}, open("data.json", "w"))
     open("index.html", "w", encoding="utf-8").write(HTML.replace("__DATA__", json.dumps(rows)).replace("__TS__", TS))
