@@ -1,9 +1,9 @@
 name: Live Screener
 on:
   schedule:
-    - cron: "30-55/5 3 * * 1-5"    # every 5 min, Mon-Fri 9:00 AM to 4:00 PM IST (times below are UTC)
-    - cron: "*/5 4-9 * * 1-5"      # 9:30 AM to 3:25 PM IST
-    - cron: "0-30/5 10 * * 1-5"    # 3:30 PM to 4:00 PM IST
+    - cron: "30,45 3 * * 1-5"       # Mon-Fri, every 15 min from 9:00 AM IST (03:30 UTC) ...
+    - cron: "0,15,30,45 4-9 * * 1-5" # ... through the day ...
+    - cron: "0,15,30 10 * * 1-5"    # ... last update at 4:00 PM IST (10:30 UTC), then stops until next morning
   workflow_dispatch:               # the Run workflow button
 concurrency:
   group: screener
