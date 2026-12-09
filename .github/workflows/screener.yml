@@ -1,0 +1,43 @@
+name: Live Screener
+on:
+  schedule:
+    - cron: "*/30 3-10 * * 1-5"   # backup restart every 30 min during market hours
+  workflow_dispatch:               # the Run workflow button
+concurrency:
+  group: screener
+  cancel-in-progress: false
+permissions:
+  contents: write
+  actions: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - uses: actions/cache@v4          # keeps the downloaded NSE/BSE history between runs
+        with:
+          path: cache
+          key: hist-${{ github.run_id }}
+          restore-keys: hist-
+      - run: pip install pandas requests numpy
+      - id: scan
+        run: python screener.py
+      - name: Publish
+        run: |
+          git config user.name "bot"; git config user.email "bot@users.noreply.github.com"
+          git add index.html data.json manifest.json sw.js icon-192.png icon-512.png
+          git commit -m "update" || echo "no change"
+          git pull --rebase || true; git push || true
+      - name: Start next run (market hours only)
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          D=$(TZ=Asia/Kolkata date +%u); H=$(TZ=Asia/Kolkata date +%H%M)
+          if [ "$D" -le 5 ] && [ "$H" -ge 850 ] && [ "$H" -lt 1600 ]; then
+            if [ "${{ steps.scan.outcome }}" = "success" ]; then sleep 120; else sleep 600; fi
+            gh workflow run screener.yml --ref ${{ github.ref_name }}
+          fi
