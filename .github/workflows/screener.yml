@@ -1,7 +1,7 @@
 name: Live Screener
 on:
   schedule:
-    - cron: "*/30 3-10 * * 1-5"   # backup restart every 30 min during market hours
+    - cron: "*/30 3-14 * * 1-5"   # backup restart every 30 min, 8:30 AM to 8 PM IST (covers the evening official close)
   workflow_dispatch:               # the Run workflow button
 concurrency:
   group: screener
@@ -30,14 +30,14 @@ jobs:
           git config user.name "bot"; git config user.email "bot@users.noreply.github.com"
           git add index.html data.json manifest.json sw.js icon-192.png icon-512.png
           git commit -m "update" || echo "no change"
-          git pull --rebase || true; git push || true
-      - name: Start next run (market hours only)
+          git push || { git pull --rebase -X theirs && git push; } || echo "push failed"
+      - name: Start next run (8:50 AM to 8:30 PM IST)
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           D=$(TZ=Asia/Kolkata date +%u); H=$(TZ=Asia/Kolkata date +%H%M)
-          if [ "$D" -le 5 ] && [ "$H" -ge 850 ] && [ "$H" -lt 1600 ]; then
-            if [ "${{ steps.scan.outcome }}" = "success" ]; then sleep 120; else sleep 600; fi
+          if [ "$D" -le 5 ] && [ "$H" -ge 850 ] && [ "$H" -lt 2030 ]; then
+            if [ "${{ steps.scan.outcome }}" = "success" ] && [ "$H" -lt 1600 ]; then sleep 120; else sleep 600; fi
             gh workflow run screener.yml --ref ${{ github.ref_name }}
           fi
