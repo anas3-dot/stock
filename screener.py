@@ -307,7 +307,7 @@ function R(){const q=$("q").value.toLowerCase(),e=$("e").value,f={p:n("p"),v:n("
  let r=D.filter(x=>(!q||(x.s+x.n).toLowerCase().includes(q))&&(!e||x.e==e)&&
   Object.entries(f).every(([k,v])=>v==null||(x[k]!=null&&x[k]>=v)));
  r.sort((a,b)=>(b[key]??-1e9)-(a[key]??-1e9));
- $("sub").textContent=`${MO()?"🟢 LIVE · auto-refresh":"⚪ Market closed"} · ${r.length} of ${D.length} stocks match · updated ${T(G)} · v14`;
+ $("sub").textContent=`${MO()?"🟢 LIVE · auto-refresh":"⚪ Market closed"} · ${r.length} of ${D.length} stocks match · updated ${T(G)} · v16`;
  $("t").innerHTML=r.slice(0,500).map((x,i)=>`<tr class="${i<15?'top':''}"><td><b class="${x.d>=0?'g':'r'}">${x.s}</b>${i<15?'<span class=tag>#'+(i+1)+'</span>':''} <small>${x.e}${x.lv==1?" ● LIVE":x.lv==2?" ● LIVE (Google)":" · EOD "+x.dd}</small><small class=nm> · ${x.n.slice(0,26)}</small>
  <td>₹${x.p.toLocaleString("en-IN")}<td>${c(x.d)}<td>${x.v==null?"<small>–</small>":x.v.toLocaleString("en-IN")}
  <td>${x.vr??"–"}<td>${c(x.w)}<td>${c(x.m)}<td>${c(x.q)}<span class=bar style="width:${Math.min(Math.max(x.q||0,0),60)}px"></span><td>${"★".repeat(x.sc)}<small> ${x.sc}/5</small><td>${x.sl}<td>${x.tg}`).join("")}
@@ -338,12 +338,66 @@ def write_app_files():
                "icons": [{"src": n, "sizes": n.split("-")[1][:-4] + "x" + n.split("-")[1][:-4], "type": "image/png"} for n in ICONS]},
               open("manifest.json", "w"))
 
+# ---------------- Angel One SmartAPI: licensed real-time quotes for NSE + BSE (needs 4 GitHub secrets) ----------------
+def totp(secret):
+    import hmac, hashlib, base64, struct
+    k = base64.b32decode(secret.replace(" ", "").upper() + "=" * (-len(secret.replace(" ", "")) % 8))
+    hm = hmac.new(k, struct.pack(">Q", int(time.time() // 30)), hashlib.sha1).digest(); o = hm[-1] & 15
+    return f"{(struct.unpack('>I', hm[o:o + 4])[0] & 0x7fffffff) % 10**6:06d}"
+
+def angel_live(h):
+    key, cid, pin, sec = (os.getenv(k) for k in ("ANGEL_API_KEY", "ANGEL_CLIENT", "ANGEL_PIN", "ANGEL_TOTP"))
+    if not (key and cid and pin and sec): raise ValueError("secrets not set")
+    n = dt.datetime.now(IST)
+    if n.weekday() > 4 or n.hour * 60 + n.minute < 555: raise ValueError("market not open yet")
+    hd = {"Content-Type": "application/json", "Accept": "application/json", "X-UserType": "USER", "X-SourceID": "WEB",
+          "X-ClientLocalIP": "127.0.0.1", "X-ClientPublicIP": "127.0.0.1", "X-MACAddress": "00:00:00:00:00:00", "X-PrivateKey": key}
+    base = "https://apiconnect.angelone.in/rest"
+    r = requests.post(base + "/auth/angelbroking/user/v1/loginByPassword", headers=hd, timeout=30,
+                      data=json.dumps({"clientcode": cid, "password": pin, "totp": totp(sec)})).json()
+    if not r.get("status"): raise ValueError("login failed: " + str(r.get("message"))[:60])
+    hd["Authorization"] = "Bearer " + r["data"]["jwtToken"]
+    ms = requests.get("https://margincalculator.angelbroking.com/OpenAPI_File/files/OpenAPIScripMaster.json", timeout=60).json()
+    want = {}                                           # token -> (exchange, code, symbol)
+    top = h[h["date"] == h["date"].max()] if len(h) else h
+    have = {(a, str(b)) for a, b in zip(top["ex"], top["code"])}
+    for x in ms:
+        if x.get("exch_seg") == "NSE" and str(x.get("symbol", "")).endswith("-EQ"):
+            sym = x["symbol"][:-3]
+            if not have or ("NSE", sym) in have: want[x["token"]] = ("NSE", sym, sym)
+        elif x.get("exch_seg") == "BSE" and ("BSE", str(x.get("token"))) in have:
+            want[x["token"]] = ("BSE", str(x["token"]), str(x.get("name") or x["token"]))
+    rows, toks, t0 = [], list(want), time.time()
+    for i in range(0, len(toks), 50):
+        if time.time() - t0 > 170: break
+        part = {"NSE": [t for t in toks[i:i + 50] if want[t][0] == "NSE"], "BSE": [t for t in toks[i:i + 50] if want[t][0] == "BSE"]}
+        try:
+            q = requests.post(base + "/secure/angelbroking/market/v1/quote/", headers=hd, timeout=30,
+                              data=json.dumps({"mode": "FULL", "exchangeTokens": {k: v for k, v in part.items() if v}})).json()
+            for d in (q.get("data") or {}).get("fetched", []):
+                ex, code, sym = want[str(d["symbolToken"])]
+                try: day = dt.datetime.strptime(str(d.get("exchFeedTime") or d.get("exchTradeTime"))[:11], "%d-%b-%Y").date()
+                except Exception:
+                    try: day = dt.datetime.strptime(str(d.get("exchFeedTime"))[:11], "%d %b %Y").date()
+                    except Exception: day = n.date()
+                if d.get("ltp") and d.get("close"):
+                    rows.append({"date": day.isoformat(), "ex": ex, "code": code, "sym": sym, "prev": float(d["close"]),
+                                 "open": float(d.get("open") or 0), "high": float(d.get("high") or 0), "low": float(d.get("low") or 0),
+                                 "close": float(d["ltp"]), "vol": float(d.get("tradeVolume") or 0), "pc30": None, "name": None, "src": "A"})
+        except Exception: pass
+        time.sleep(1.1)                                  # Angel allows about 1 quote request per second
+    if len(rows) < 100: raise ValueError(f"only {len(rows)} quotes received")
+    live = pd.DataFrame(rows); return live, live["date"].max()
+
 if __name__ == "__main__":
     s = requests.Session(); s.headers.update(UA)
     uni = nse_equity_list(s); h = update_history(s, uni)
     live = td = None
-    try: live, td = nse_live(s); DIAG["NSE live"] = f"ok, {len(live)} stocks"
-    except Exception as e: print("NSE live feed failed:", e); DIAG["NSE live"] = f"FAILED ({str(e)[:90]})"
+    try: live, td = angel_live(h); DIAG["Angel One"] = f"ok, {len(live)} live quotes"
+    except Exception as e: print("Angel One not used:", e); DIAG["Angel One"] = f"not used ({str(e)[:80]})"
+    if live is None or len(live) < 500:
+        try: live, td = nse_live(s); DIAG["NSE live"] = f"ok, {len(live)} stocks"
+        except Exception as e: print("NSE live feed failed:", e); DIAG["NSE live"] = f"FAILED ({str(e)[:90]})"
     DIAG["official data up to"] = h["date"].max() if not h.empty else "none"
     if ERR >= 6: DIAG["NSE/BSE files"] = "blocked or not responding"
     if h.empty and live is None: sys.exit("No NSE/BSE data could be downloaded (the exchange may be blocking this server). Nothing published.")
@@ -356,7 +410,7 @@ if __name__ == "__main__":
     if not rows: sys.exit("No stocks could be built from the data. Nothing published.")
     TS = dt.datetime.now(IST).strftime("%d %b %Y %H:%M IST")
     st = {"nse": sum(r["lv"] == 1 for r in rows), "g": sum(r["lv"] == 2 for r in rows), "eod": sum(r["lv"] == 0 for r in rows)}
-    json.dump({"ts": TS, "st": st, "diag": DIAG, "rows": rows}, open("data.json", "w"))
+    json.dump({"ts": TS, "epoch": int(time.time()), "st": st, "diag": DIAG, "rows": rows}, open("data.json", "w"))
     open("index.html", "w", encoding="utf-8").write(HTML.replace("__DATA__", json.dumps(rows)).replace("__TS__", TS))
     write_app_files()
     print(f"Done: {len(rows)} stocks (NSE live {st['nse']}, Google {st['g']}, end-of-day only {st['eod']}) {DIAG} -> index.html")
