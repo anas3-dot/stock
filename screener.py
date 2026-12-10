@@ -180,48 +180,6 @@ def g_one(it, ST):                       # Google Finance page: price only (no v
         n = dt.datetime.now(IST); d = n.date() if n.weekday() < 5 and n.hour * 60 + n.minute >= 555 else None
     return mk_row(it, price, prev, hi, lo, None, d, "G")
 
-# ---------------- TradingView scanner: ONE request returns every NSE/BSE stock with price, day range and volume ----------------
-TVURL = "https://scanner.tradingview.com/india/scan"
-def norm(x): return re.sub(r"[^A-Z0-9]", "_", str(x).upper())
-
-def tv_fill(h, live):
-    n = dt.datetime.now(IST)
-    if n.weekday() > 4 or n.hour * 60 + n.minute < 555:
-        DIAG["TradingView"] = "skipped (market not open yet today)"; return live
-    cols = ["name", "close", "change_abs", "high", "low", "open", "volume", "exchange", "update_mode"]
-    out, i, mode = {}, 0, ""
-    hd = {**UA, "Origin": "https://www.tradingview.com", "Referer": "https://www.tradingview.com/", "Content-Type": "application/json"}
-    while i < 9000:
-        body = {"filter": [{"left": "type", "operation": "in_range", "right": ["stock", "dr", "fund"]}], "options": {"lang": "en"},
-                "markets": ["india"], "symbols": {"query": {"types": []}, "tickers": []}, "columns": cols,
-                "sort": {"sortBy": "volume", "sortOrder": "desc"}, "range": [i, i + 1000]}
-        r = requests.post(TVURL, data=json.dumps(body), headers=hd, timeout=45)
-        if r.status_code != 200: raise ValueError(f"HTTP {r.status_code}")
-        data = r.json().get("data", [])
-        for it in data:
-            d = dict(zip(cols, it["d"])); mode = mode or str(d.get("update_mode") or "")
-            if d.get("name"): out[(d["exchange"], norm(d["name"]))] = d
-        if len(data) < 1000: break
-        i += 1000
-    eod = h["date"].max(); x = h[h["date"] == eod]
-    if live is not None and len(live):
-        got = set(zip(live["ex"], live["code"].astype(str)))
-        x = x[[(a, str(b)) not in got for a, b in zip(x["ex"], x["code"])]]
-    rows = []
-    for r in x.itertuples():
-        d = out.get((r.ex, norm(r.sym))) or out.get((r.ex, norm(r.code)))
-        if not d or not d.get("close"): continue
-        price = float(d["close"]); prev = price - float(d.get("change_abs") or 0)
-        if abs(price - r.close) < 0.006 and abs(prev - r.prev) < 0.006: continue     # same session as the official data, nothing new
-        o = mk_row((r.ex, str(r.code), r.sym, r.close), price, prev, d.get("high"), d.get("low"), d.get("volume"), n.date(), "T")
-        if o: rows.append(o)
-    DIAG["TradingView"] = f"{len(rows)} fresh of {len(out)} listed" + (", 15-min delayed" if "delayed" in mode else (", real-time" if mode else ""))
-    print("TradingView", DIAG["TradingView"])
-    if not rows: return live
-    g = pd.DataFrame(rows); g = g[g["date"] > eod]
-    if live is not None and len(live) and len(g): g = g[g["date"] >= live["date"].max()]
-    return pd.concat([live, g], ignore_index=True) if (live is not None and len(live)) else g
-
 def quote_fill(h, live, fn, label, budget, gmax):
     """Today's price for every stock still without a live price, most traded first."""
     eod = h["date"].max(); x = h[h["date"] == eod]
@@ -247,7 +205,7 @@ def build(h, uni, names, live=None, td=None):
         nw = live[live["date"] > eod_last]
         if len(nw):
             h = pd.concat([h, nw[COLS]], ignore_index=True)
-            lv = {(r.ex, str(r.code)): {"G": 2, "T": 3}.get(r.src, 1) for r in nw.itertuples()}
+            lv = {(r.ex, str(r.code)): {"G": 2}.get(r.src, 1) for r in nw.itertuples()}
     dates = sorted(h["date"].unique())
     nm = {("NSE", r.symbol): r.name for r in uni.itertuples()}
     nm.update({(r.ex, str(r.code)): r.name for r in names.itertuples()})
@@ -349,8 +307,8 @@ function R(){const q=$("q").value.toLowerCase(),e=$("e").value,f={p:n("p"),v:n("
  let r=D.filter(x=>(!q||(x.s+x.n).toLowerCase().includes(q))&&(!e||x.e==e)&&
   Object.entries(f).every(([k,v])=>v==null||(x[k]!=null&&x[k]>=v)));
  r.sort((a,b)=>(b[key]??-1e9)-(a[key]??-1e9));
- $("sub").textContent=`${MO()?"🟢 LIVE · auto-refresh":"⚪ Market closed"} · ${r.length} of ${D.length} stocks match · updated ${T(G)} · v13`;
- $("t").innerHTML=r.slice(0,500).map((x,i)=>`<tr class="${i<15?'top':''}"><td><b class="${x.d>=0?'g':'r'}">${x.s}</b>${i<15?'<span class=tag>#'+(i+1)+'</span>':''} <small>${x.e}${x.lv==1?" ● LIVE":x.lv==2?" ● LIVE (Google)":x.lv==3?" ● LIVE (TradingView)":" · EOD "+x.dd}</small><small class=nm> · ${x.n.slice(0,26)}</small>
+ $("sub").textContent=`${MO()?"🟢 LIVE · auto-refresh":"⚪ Market closed"} · ${r.length} of ${D.length} stocks match · updated ${T(G)} · v14`;
+ $("t").innerHTML=r.slice(0,500).map((x,i)=>`<tr class="${i<15?'top':''}"><td><b class="${x.d>=0?'g':'r'}">${x.s}</b>${i<15?'<span class=tag>#'+(i+1)+'</span>':''} <small>${x.e}${x.lv==1?" ● LIVE":x.lv==2?" ● LIVE (Google)":" · EOD "+x.dd}</small><small class=nm> · ${x.n.slice(0,26)}</small>
  <td>₹${x.p.toLocaleString("en-IN")}<td>${c(x.d)}<td>${x.v==null?"<small>–</small>":x.v.toLocaleString("en-IN")}
  <td>${x.vr??"–"}<td>${c(x.w)}<td>${c(x.m)}<td>${c(x.q)}<span class=bar style="width:${Math.min(Math.max(x.q||0,0),60)}px"></span><td>${"★".repeat(x.sc)}<small> ${x.sc}/5</small><td>${x.sl}<td>${x.tg}`).join("")}
 document.querySelectorAll("th").forEach((h,i)=>h.onclick=()=>{const k=[0,"p","d","v","vr","w","m","q","sc"][i];if(k){$("s").value=k;R()}});
@@ -391,17 +349,15 @@ if __name__ == "__main__":
     if h.empty and live is None: sys.exit("No NSE/BSE data could be downloaded (the exchange may be blocking this server). Nothing published.")
     names = pd.read_csv(NF, dtype=str) if os.path.exists(NF) else pd.DataFrame(columns=["ex", "code", "name"])
     if not h.empty:
-        try: live = tv_fill(h, live)
-        except Exception as e: print("TradingView failed:", e); DIAG["TradingView"] = f"FAILED ({str(e)[:70]})"
         for lab, fn, bud, mx in (("Google", g_one, 45, 800),):
             try: live = quote_fill(h, live, fn, lab, bud, mx)
             except Exception as e: print(lab, "step failed:", e); DIAG[lab] = f"failed ({str(e)[:60]})"
     rows = build(h, uni, names, live, td)
     if not rows: sys.exit("No stocks could be built from the data. Nothing published.")
     TS = dt.datetime.now(IST).strftime("%d %b %Y %H:%M IST")
-    st = {"nse": sum(r["lv"] == 1 for r in rows), "g": sum(r["lv"] == 2 for r in rows), "t": sum(r["lv"] == 3 for r in rows), "eod": sum(r["lv"] == 0 for r in rows)}
+    st = {"nse": sum(r["lv"] == 1 for r in rows), "g": sum(r["lv"] == 2 for r in rows), "eod": sum(r["lv"] == 0 for r in rows)}
     json.dump({"ts": TS, "st": st, "diag": DIAG, "rows": rows}, open("data.json", "w"))
     open("index.html", "w", encoding="utf-8").write(HTML.replace("__DATA__", json.dumps(rows)).replace("__TS__", TS))
     write_app_files()
-    print(f"Done: {len(rows)} stocks (NSE live {st['nse']}, TradingView {st['t']}, Google {st['g']}, end-of-day only {st['eod']}) {DIAG} -> index.html")
+    print(f"Done: {len(rows)} stocks (NSE live {st['nse']}, Google {st['g']}, end-of-day only {st['eod']}) {DIAG} -> index.html")
     if not os.getenv("CI"): webbrowser.open("index.html")
