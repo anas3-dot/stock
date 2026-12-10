@@ -1,23 +1,19 @@
 name: Live Screener
 on:
-  schedule:                         # start-ups only. Each start then keeps updating by itself every 15 min until 4 PM IST
-    - cron: "17 3 * * 1-5"          # 8:47 AM IST
-    - cron: "17 4 * * 1-5"          # backup starts: if GitHub skips one, the next hourly one takes over
-    - cron: "17 5 * * 1-5"
-    - cron: "17 6 * * 1-5"
-    - cron: "17 7 * * 1-5"
-    - cron: "17 8 * * 1-5"
-    - cron: "17 9 * * 1-5"
-  workflow_dispatch:                # the Run workflow button: one single update
+  schedule:                         # GitHub's own timer (best effort, it may skip slots)
+    - cron: "7,22,37,52 4-9 * * 1-5"   # every 15 min, 9:37 AM to 3:22 PM IST
+    - cron: "37,52 3 * * 1-5"          # 9:07 and 9:22 AM IST
+    - cron: "7,22,37 10 * * 1-5"       # 3:37, 3:52 and 4:07 PM IST
+  workflow_dispatch:                # Run workflow button AND the outside timer (cron-job.org) that never skips
 concurrency:
   group: screener
-  cancel-in-progress: false         # only one loop at a time, a running one is never killed
+  cancel-in-progress: false         # never two updates at once; a waiting one is replaced by the newest
 permissions:
   contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 355
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -28,28 +24,20 @@ jobs:
           key: hist-${{ github.run_id }}
           restore-keys: hist-
       - run: pip install pandas requests numpy
-      - name: Update every 15 minutes until 4 PM IST
-        env:
-          EVENT: ${{ github.event_name }}
-        run: |
-          git config user.name "bot"; git config user.email "bot@users.noreply.github.com"
-          END=$(TZ=Asia/Kolkata date -d "16:01" +%s)       # the last update starts at 4:00 PM IST
-          STOP=$(( $(date +%s) + 20400 ))                   # hand over after 5h40m (GitHub job limit is 6h)
-          if [ "$EVENT" = "schedule" ] && [ "$(date +%s)" -gt "$END" ]; then echo "Market is over for today"; exit 0; fi
-          while true; do
-            echo "=== update at $(TZ=Asia/Kolkata date '+%H:%M:%S') IST ==="
-            timeout 900 python screener.py || echo "this update failed, will retry next round"
-            git add index.html data.json manifest.json sw.js icon-192.png icon-512.png
-            git commit -m "update" || echo "no change"
-            git push || { git pull --rebase -X theirs && git push; } || echo "push failed"
-            [ "$EVENT" != "schedule" ] && break
-            NOW=$(date +%s); NEXT=$(( (NOW / 900 + 1) * 900 ))   # next :00 / :15 / :30 / :45
-            if [ "$NEXT" -gt "$END" ] || [ "$NEXT" -gt "$STOP" ]; then break; fi
-            sleep $(( NEXT - NOW ))
-          done
+      - name: Update prices
+        id: scan
+        timeout-minutes: 15
+        run: python screener.py
       - name: Save history
         if: always()
         uses: actions/cache/save@v4
         with:
           path: cache
           key: hist-${{ github.run_id }}
+      - name: Publish
+        if: steps.scan.outcome == 'success'
+        run: |
+          git config user.name "bot"; git config user.email "bot@users.noreply.github.com"
+          git add index.html data.json manifest.json sw.js icon-192.png icon-512.png
+          git commit -m "update" || echo "no change"
+          git push || { git pull --rebase -X theirs && git push; }
