@@ -1,57 +1,64 @@
 name: Live Screener
 on:
   schedule:
-    - cron: "*/30 3-10 * * 1-5"    # safety net: restarts the chain if it ever stops (8:30 AM - 4:30 PM IST)
-  workflow_dispatch:                # the Run workflow button (also starts the 15-minute chain)
+    - cron: "*/5 3-10 * * 1-5"     # wakes every 5 min (8:30 AM - 4:25 PM IST); the first step decides if a refresh is due
+  workflow_dispatch:                # the Run workflow button: always refreshes now
 concurrency:
   group: screener
-  cancel-in-progress: false         # a running job is never killed; at most one waits behind it
+  cancel-in-progress: false
 permissions:
   contents: write
-  actions: write
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+      - name: Is a refresh due? (Mon-Fri 9:00 AM - 4:00 PM IST, every 15 min)
+        id: gate
+        run: |
+          GO=true
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            D=$(TZ=Asia/Kolkata date +%u)
+            M=$(( 10#$(TZ=Asia/Kolkata date +%H) * 60 + 10#$(TZ=Asia/Kolkata date +%M) ))
+            LAST=$(jq -r '.epoch // 0' data.json 2>/dev/null || echo 0)
+            AGE=$(( $(date +%s) - LAST ))
+            echo "weekday=$D minute-of-day=$M data-age=${AGE}s"
+            if [ "$D" -gt 5 ] || [ "$M" -lt 540 ] || [ "$M" -gt 965 ] || [ "$AGE" -lt 780 ]; then GO=false; fi
+          fi
+          echo "go=$GO" >> "$GITHUB_OUTPUT"
+          echo "refresh now: $GO"
       - uses: actions/setup-python@v5
+        if: steps.gate.outputs.go == 'true'
         with: { python-version: "3.11" }
-      - uses: actions/cache/restore@v4  # downloaded NSE/BSE history from earlier runs
+      - uses: actions/cache/restore@v4
+        if: steps.gate.outputs.go == 'true'
         with:
           path: cache
           key: hist-${{ github.run_id }}
           restore-keys: hist-
       - run: pip install pandas requests numpy
+        if: steps.gate.outputs.go == 'true'
       - name: Build screener
         id: scan
-        timeout-minutes: 18
+        if: steps.gate.outputs.go == 'true'
+        timeout-minutes: 15
+        env:
+          ANGEL_API_KEY: ${{ secrets.ANGEL_API_KEY }}
+          ANGEL_CLIENT: ${{ secrets.ANGEL_CLIENT }}
+          ANGEL_PIN: ${{ secrets.ANGEL_PIN }}
+          ANGEL_TOTP: ${{ secrets.ANGEL_TOTP }}
         run: python screener.py
-      - name: Save history (even if a run stops early)
-        if: always()
+      - name: Save history
+        if: always() && steps.gate.outputs.go == 'true'
         uses: actions/cache/save@v4
         with:
           path: cache
           key: hist-${{ github.run_id }}
       - name: Publish
-        if: steps.scan.outcome == 'success'
+        if: steps.gate.outputs.go == 'true' && steps.scan.outcome == 'success'
         run: |
           git config user.name "bot"; git config user.email "bot@users.noreply.github.com"
           git add index.html data.json manifest.json sw.js icon-192.png icon-512.png
           git commit -m "update" || echo "no change"
           git push || { git pull --rebase -X theirs && git push; }
-      - name: Wait for the next 15-minute mark, then start the next run (9:00 AM to 4:00 PM IST, Mon-Fri)
-        if: always()
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          D=$(TZ=Asia/Kolkata date +%u)
-          M=$(( 10#$(TZ=Asia/Kolkata date +%H) * 60 + 10#$(TZ=Asia/Kolkata date +%M) ))
-          S=$(( 10#$(TZ=Asia/Kolkata date +%S) ))
-          NEXT=$(( (M / 15 + 1) * 15 ))
-          if [ "$D" -le 5 ] && [ "$NEXT" -ge 540 ] && [ "$NEXT" -le 960 ]; then
-            sleep $(( (NEXT - M) * 60 - S ))
-            gh workflow run screener.yml --ref ${{ github.ref_name }}
-          else
-            echo "Outside 9:00 AM - 4:00 PM IST Mon-Fri: stopping until the next market day."
-          fi
