@@ -278,7 +278,7 @@ def build(h, uni, names, live=None, td=None):
         p, sl = float(r["close"]), round(float(r["low"]), 2)
         gp = round((r["open"] / r["prev"] - 1) * 100, 2) if pd.notna(r["open"]) and r["open"] > 0 and r["prev"] > 0 else None   # gap at the open
         rows.append({"s": r["sym"], "n": nm.get((ex, str(code)), r["sym"]), "e": ex, "p": round(p, 2), "d": d1,
-                     "v": int(r["vol"]) if vok else None, "vr": round(float(vr), 2) if vr else None, "w": w, "m": mo, "q": q, "sc": int(sc), "gp": gp, "sl": sl,
+                     "v": int(r["vol"]) if vok else None, "vr": round(float(vr), 2) if vr else None, "w": w, "m": mo, "q": q, "sc": int(sc), "gp": gp, "cp": int(round(cp * 100)), "hb": int(r["close"] > hi20), "sl": sl,
                      "tg": round(p + 1.5 * (p - sl), 2), "lv": lv.get((ex, str(code)), 0),
                      "dd": dt.date.fromisoformat(lastd).strftime("%d %b"),
                      "g": f"{code}:NSE" if ex == "NSE" else f"{code}:BOM"})
@@ -316,55 +316,63 @@ summary{list-style:none}summary::-webkit-details-marker{display:none}
 a.lk{text-decoration:none}
 .rf{display:inline-block;background:var(--a);color:#fff;border-radius:20px;padding:7px 14px;text-decoration:none;margin-bottom:12px;font-size:12px}
 </style>
-<h1>📈 NSE + BSE Screener</h1><div class=sub id=sub></div><a class=rf id=rf target=_blank rel=noopener>↻ Refresh now (opens GitHub, tap Run workflow)</a><div class=sub id=dg hidden style="font-size:11px"></div>
+<h1>📈 NSE + BSE Screener</h1><div class=sub id=sub></div><button class=rf id=rf onclick="RF()">↻ Refresh now</button><div class=sub id=dg hidden style="font-size:11px"></div>
 <div class=chips>
 <span class=chip onclick="P({d:0,w:0,m:0,q:0})">🚀 Up in all timeframes</span>
 <span class=chip onclick="P({d:0,vr:2})">🔊 Volume shockers</span>
 <span class=chip onclick="P({w:5,m:10})">⚡ Strong momentum</span>
 <span class=chip onclick="P({q:20,m:5})">🏆 Quarterly leaders</span>
 <span class=chip onclick="P({w:3,m:8,q:15,sort:'q'})">🔥 High Growth Spotlight</span>
-<span class=chip onclick="P({gp:5,sort:'gp'})">⬆ BTST Gap Up 5%+</span>
+<span class=chip onclick="P({gu:4,p:20,sort:'gu'})">🌙 BTST Gap-Up Chance</span>
 <span class=chip onclick="P({sc:4,p:20,v:100000,vr:1,sort:'sc'})">🌙 BTST Calls</span>
 <span class=chip onclick="P({})">✖ Reset</span></div>
+<div class=sub id=bt style="font-size:12px"></div>
 <details id=fd open><summary class=chip style="display:inline-block;margin-bottom:10px">⚙ Filters</summary><div class=f>
 <label>Search<input id=q placeholder="symbol / name"></label>
 <label>Exchange<select id=e><option value="">All</option><option>NSE</option><option>BSE</option></select></label>
 <label>Min price ₹<input id=p type=number></label><label>Min volume<input id=v type=number></label>
 <label>Vol / 20d avg ≥<input id=vr type=number step=.1></label>
 <label>1D change % ≥<input id=d type=number step=.1></label>
-<label>Gap-up % ≥<input id=gp type=number step=.1></label>
+<label>Gap-up chance ≥ (0-5)<input id=gu type=number></label>
 <label>BTST score ≥<input id=sc type=number></label>
 <label>Weekly % ≥<input id=w type=number step=.1></label>
 <label>Monthly % ≥<input id=m type=number step=.1></label>
 <label>Quarterly % ≥<input id=q3 type=number step=.1></label>
 <label>Sort by<select id=s><option value=d>1D %</option><option value=w>Weekly %</option><option value=m>Monthly %</option>
-<option value=q>Quarterly %</option><option value=gp>Gap-up %</option><option value=sc>BTST score</option><option value=v>Volume</option><option value=vr>Vol ratio</option><option value=p>Price</option></select></label>
+<option value=q>Quarterly %</option><option value=gu>Gap-up chance</option><option value=sc>BTST score</option><option value=v>Volume</option><option value=vr>Vol ratio</option><option value=p>Price</option></select></label>
 <label>&nbsp;<button onclick="R()">Apply</button></label></div></details>
-<div class=w><table><thead><tr><th>Stock<th>Price<th>1D %<th>Gap-up %<th>Volume<th>Vol×<th>Weekly %<th>Monthly %<th>Quarterly %<th>BTST ★<th>SL ₹<th>Target ₹</tr></thead>
+<div class=w><table><thead><tr><th>Stock<th>Price<th>1D %<th>Volume<th>Vol×<th>Weekly %<th>Monthly %<th>Quarterly %<th>BTST ★<th>Gap-up chance<th>SL ₹<th>Target ₹</tr></thead>
 <tbody id=t></tbody></table></div>
 <script>
 let D=__DATA__,G="__TS__",ST=null;let key="d";
 const $=i=>document.getElementById(i),n=i=>$(i).value===""?null:+$(i).value;
 const H=x=>x.w>=3&&x.m>=8&&x.q>=15;const c=x=>x==null?"<small>–</small>":`<span class="${x>=0?'g':'r'}">${x>0?'+':''}${x}%</span>`;
-function P(o){["d","w","m","q3","vr","p","v","sc","gp"].forEach(i=>$(i).value="");$("s").value=o.sort||"d";
+function P(o){["d","w","m","q3","vr","p","v","sc","gu"].forEach(i=>$(i).value="");$("s").value=o.sort||"d";
  for(const k in o)if(k!="sort")$(k=="q"?"q3":k).value=o[k];R()}
-function R(){const q=$("q").value.toLowerCase(),e=$("e").value,f={p:n("p"),v:n("v"),vr:n("vr"),d:n("d"),w:n("w"),m:n("m"),q:n("q3"),sc:n("sc"),gp:n("gp")};
+function R(){const q=$("q").value.toLowerCase(),e=$("e").value,f={p:n("p"),v:n("v"),vr:n("vr"),d:n("d"),w:n("w"),m:n("m"),q:n("q3"),sc:n("sc"),gu:n("gu")};
  key=$("s").value;
  let r=D.filter(x=>(!q||(x.s+x.n).toLowerCase().includes(q))&&(!e||x.e==e)&&
   Object.entries(f).every(([k,v])=>v==null||(x[k]!=null&&x[k]>=v)));
  r.sort((a,b)=>(b[key]??-1e9)-(a[key]??-1e9));
- $("sub").textContent=`${MO()?"🟢 LIVE · auto-refresh":"⚪ Market closed"} · ${r.length} of ${D.length} stocks match · updated ${T(G)} · v15`;
+ $("sub").textContent=`${MO()?"🟢 LIVE · auto-refresh":"⚪ Market closed"} · ${r.length} of ${D.length} stocks match · updated ${T(G)} · v16`;
  $("t").innerHTML=r.slice(0,500).map((x,i)=>`<tr class="${i<15?'top':''}"><td><b class="${x.d>=0?'g':'r'}">${x.s}</b>${i<15?'<span class=tag>#'+(i+1)+'</span>':''} <small>${x.e}${x.lv?" ● LIVE":" · EOD "+x.dd}</small><small class=nm> · ${x.n.slice(0,26)}</small>
- <td>₹${x.p.toLocaleString("en-IN")}<td>${c(x.d)}<td>${c(x.gp)}<td>${x.v==null?"<small>–</small>":x.v.toLocaleString("en-IN")}
- <td>${x.vr??"–"}<td>${c(x.w)}<td>${c(x.m)}<td>${c(x.q)}<span class=bar style="width:${Math.min(Math.max(x.q||0,0),60)}px"></span><td>${"★".repeat(x.sc)}<small> ${x.sc}/5</small><td>${x.sl}<td>${x.tg}`).join("")}
-document.querySelectorAll("th").forEach((h,i)=>h.onclick=()=>{const k=[0,"p","d","gp","v","vr","w","m","q","sc"][i];if(k){$("s").value=k;R()}});
+ <td>₹${x.p.toLocaleString("en-IN")}<td>${c(x.d)}<td>${x.v==null?"<small>–</small>":x.v.toLocaleString("en-IN")}
+ <td>${x.vr??"–"}<td>${c(x.w)}<td>${c(x.m)}<td>${c(x.q)}<span class=bar style="width:${Math.min(Math.max(x.q||0,0),60)}px"></span><td>${"★".repeat(x.sc)}<small> ${x.sc}/5</small><td>${x.gu==null?"<small>–</small>":"★".repeat(x.gu)+"<small> "+x.gu+"/5"+(x.l30==null?"":" · last 30 min "+(x.l30>0?"+":"")+x.l30+"%")+"</small>"}<td>${x.sl}<td>${x.tg}`).join("")}
+document.querySelectorAll("th").forEach((h,i)=>h.onclick=()=>{const k=[0,"p","d","v","vr","w","m","q","sc","gu"][i];if(k){$("s").value=k;R()}});
 P({d:0,w:0,m:0,q:0});
 if(innerWidth<700)$("fd").open=false;
-const GH=location.hostname.endsWith("github.io")?"https://github.com/"+location.hostname.split(".")[0]+"/"+location.pathname.split("/")[1]:"https://github.com/anas-3dot/stock";$("rf").href=GH+"/actions/workflows/screener.yml";
+const GH=location.hostname.endsWith("github.io")?"https://github.com/"+location.hostname.split(".")[0]+"/"+location.pathname.split("/")[1]:"https://github.com/anas-3dot/stock";const API=GH.replace("https://github.com/","https://api.github.com/repos/");
+async function RF(){const b=$("rf");let tk=localStorage.getItem("ghtk");
+ if(!tk){tk=(prompt("One-time setup: paste your GitHub token (Actions: read and write, only for this repo). Create it at github.com/settings/personal-access-tokens/new")||"").trim();if(!tk)return;localStorage.setItem("ghtk",tk)}
+ b.textContent="⏳ Starting...";
+ try{const r=await fetch(API+"/actions/workflows/refresh.yml/dispatches",{method:"POST",headers:{Authorization:"Bearer "+tk,Accept:"application/vnd.github+json"},body:JSON.stringify({ref:"main"})});
+  if(r.status==204){b.textContent="✅ Refresh started. New prices in about 3-5 minutes";let k=0;const iv=setInterval(()=>{L();if(++k>24){clearInterval(iv);b.textContent="↻ Refresh now"}},15000)}
+  else{if([401,403,404].includes(r.status))localStorage.removeItem("ghtk");b.textContent="❌ GitHub said "+r.status+". Tap to try again";}}
+ catch(e){b.textContent="❌ Could not reach GitHub. Tap to try again"}}
 function T(g){const m=/^(.*?) (\\d\\d):(\\d\\d) IST/.exec(g||"");if(!m)return g;let h=+m[2];const p=h>=12?"PM":"AM";h=h%12||12;return m[1]+" "+h+":"+m[3]+" "+p+" IST"}
 $("sub").onclick=()=>{$("dg").hidden=!$("dg").hidden};
 function MO(){const t=new Date(Date.now()+(new Date().getTimezoneOffset()+330)*60000),m=t.getHours()*60+t.getMinutes();return t.getDay()>0&&t.getDay()<6&&m>=555&&m<=930}
-async function L(){try{const r=await fetch("data.json?t="+Date.now(),{cache:"no-store"});const j=await r.json();D=j.rows;G=j.ts;ST=j.st||null;$("dg").textContent=j.diag?"Data check: "+Object.entries(j.diag).map(([k,v])=>k+" = "+v).join(" | "):"";R()}catch(e){}}
+async function L(){try{const r=await fetch("data.json?t="+Date.now(),{cache:"no-store"});const j=await r.json();D=j.rows;G=j.ts;ST=j.st||null;$("bt").textContent=j.bt&&j.bt.n?("📊 Reality check, last 3 months: stocks with these same closing signals (up 3%+, closing near the day high, volume 2x+, breakout) appeared "+j.bt.n+" times. "+j.bt.g5+"% opened 5%+ higher next day, "+j.bt.g3+"% opened 3%+ higher, "+j.bt.up+"% opened higher at all. Nobody can predict a gap for sure: use this as a shortlist, not a promise."):"";$("dg").textContent=j.diag?"Data check: "+Object.entries(j.diag).map(([k,v])=>k+" = "+v).join(" | "):"";R()}catch(e){}}
 setInterval(L,60000);document.addEventListener("visibilitychange",()=>{if(!document.hidden)L()});L();
 if("serviceWorker" in navigator)navigator.serviceWorker.register("sw.js");
 </script>"""
@@ -385,6 +393,38 @@ def write_app_files():
                "icons": [{"src": n, "sizes": n.split("-")[1][:-4] + "x" + n.split("-")[1][:-4], "type": "image/png"} for n in ICONS]},
               open("manifest.json", "w"))
 
+# ---------------- BTST gap-up chance: closing-time signals that a stock may open 5%+ higher tomorrow ----------------
+SNAP = f"{CACHE}/snap.json"
+
+def snap_apply(rows):
+    """Remembers each stock's 3:00 PM price, then scores the closing signals (0-5)."""
+    n = dt.datetime.now(IST); today = n.date().isoformat(); mins = n.hour * 60 + n.minute
+    sn = json.load(open(SNAP)) if os.path.exists(SNAP) else {}
+    if sn.get("date") != today: sn = {"date": today, "p": {}}
+    if 890 <= mins <= 910 and not sn["p"]: sn["p"] = {r["g"]: r["p"] for r in rows if r["lv"]}      # the 3:00 PM prices
+    json.dump(sn, open(SNAP, "w"))
+    tag = n.strftime("%d %b")
+    for r in rows:
+        if not (r["lv"] or r["dd"] == tag): r["gu"] = r["l30"] = None; continue                       # only today's data counts
+        b = sn["p"].get(r["g"]); r["l30"] = round((r["p"] / b - 1) * 100, 2) if b and r["lv"] and mins > 905 else None
+        r["gu"] = int(sum([(r["d"] or 0) >= 3, (r["cp"] or 0) >= 90, (r["vr"] or 0) >= 2, bool(r["hb"]),
+                           (r["l30"] >= 0.3) if r["l30"] is not None else (r["cp"] or 0) >= 98]))
+
+def gap_backtest(h):
+    """How often did stocks with the same closing signals open 5%+ higher the next day (last ~3 months)?"""
+    x = h.sort_values(["ex", "code", "date"]).copy()
+    for c in ("prev", "open", "high", "low", "close", "vol"): x[c] = pd.to_numeric(x[c], errors="coerce")
+    g = x.groupby(["ex", "code"], sort=False); rng = x["high"] - x["low"]
+    x["d1"] = (x["close"] / x["prev"] - 1) * 100
+    x["cp"] = np.where(rng > 0, (x["close"] - x["low"]) / rng, 0.5) * 100
+    x["vr"] = x["vol"] / g["vol"].transform(lambda s: s.shift(1).rolling(20, min_periods=10).mean())
+    x["hb"] = x["close"] > g["high"].transform(lambda s: s.shift(1).rolling(20, min_periods=10).max())
+    x["no"], x["np_"] = g["open"].shift(-1), g["prev"].shift(-1)
+    s = x[(x["d1"] >= 3) & (x["cp"] >= 90) & (x["vr"] >= 2) & x["hb"] & (x["close"] >= 20) & (x["vol"] >= 1e5) & (x["no"] > 0) & (x["np_"] > 0)]
+    if len(s) < 5: return None
+    gap = (s["no"] / s["np_"] - 1) * 100
+    return {"n": int(len(s)), "g5": round(float((gap >= 5).mean() * 100), 1), "g3": round(float((gap >= 3).mean() * 100), 1), "up": round(float((gap > 0).mean() * 100), 1)}
+
 if __name__ == "__main__":
     s = requests.Session(); s.headers.update(UA)
     uni = nse_equity_list(s); h = update_history(s, uni)
@@ -402,10 +442,15 @@ if __name__ == "__main__":
             try: live = quote_fill(h, live, fn, lab, bud, mx)
             except Exception as e: print(lab, "step failed:", e); DIAG[lab] = f"failed ({str(e)[:60]})"
     rows = build(h, uni, names, live, td)
+    BT = None
+    try: snap_apply(rows)
+    except Exception as e: print("closing-signal step failed:", e)
+    try: BT = gap_backtest(h) if not h.empty else None
+    except Exception as e: print("backtest failed:", e)
     if not rows: sys.exit("No stocks could be built from the data. Nothing published.")
     TS = dt.datetime.now(IST).strftime("%d %b %Y %H:%M IST")
     st = {"nse": sum(r["lv"] == 1 for r in rows), "g": sum(r["lv"] == 2 for r in rows), "t": sum(r["lv"] == 3 for r in rows), "eod": sum(r["lv"] == 0 for r in rows)}
-    json.dump({"ts": TS, "st": st, "diag": DIAG, "rows": rows}, open("data.json", "w"))
+    json.dump({"ts": TS, "st": st, "diag": DIAG, "bt": BT, "rows": rows}, open("data.json", "w"))
     open("index.html", "w", encoding="utf-8").write(HTML.replace("__DATA__", json.dumps(rows)).replace("__TS__", TS))
     write_app_files()
     print(f"Done: {len(rows)} stocks (NSE live {st['nse']}, TradingView {st['t']}, Google {st['g']}, end-of-day only {st['eod']}) {DIAG} -> index.html")
