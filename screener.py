@@ -146,12 +146,12 @@ def g_parse(html):
     m = re.search(r'data-last-normal-market-timestamp="(\d+)"', html)
     return price, prev, hi, lo, (int(m.group(1)) if m else None)
 
-def mk_row(it, price, prev, hi, lo, vol, d, src):
+def mk_row(it, price, prev, hi, lo, vol, d, src, op=None):
     ex, code, sym, last_close = it
     prev = prev or last_close
     if not price or not prev or d is None: return None
     if not (0.4 < price / prev < 2.5) or not (0.7 < prev / last_close < 1.43): return None   # wrong page / parse error
-    return {"date": d.isoformat(), "ex": ex, "code": code, "sym": sym, "prev": prev, "open": price, "high": hi or price,
+    return {"date": d.isoformat(), "ex": ex, "code": code, "sym": sym, "prev": prev, "open": float(op) if op else float("nan"), "high": hi or price,
             "low": lo or price, "close": price, "vol": float(vol) if vol else float("nan"), "pc30": None, "name": None, "src": src}
 
 def sess():
@@ -213,7 +213,7 @@ def tv_fill(h, live):
         if not d or not d.get("close"): continue
         price = float(d["close"]); prev = price - float(d.get("change_abs") or 0)
         if abs(price - r.close) < 0.006 and abs(prev - r.prev) < 0.006: continue     # same session as the official data, nothing new
-        o = mk_row((r.ex, str(r.code), r.sym, r.close), price, prev, d.get("high"), d.get("low"), d.get("volume"), n.date(), "T")
+        o = mk_row((r.ex, str(r.code), r.sym, r.close), price, prev, d.get("high"), d.get("low"), d.get("volume"), n.date(), "T", op=d.get("open"))
         if o: rows.append(o)
     DIAG["TradingView"] = f"{len(rows)} fresh of {len(out)} listed" + (", 15-min delayed" if "delayed" in mode else (", real-time" if mode else ""))
     print("TradingView", DIAG["TradingView"])
@@ -276,8 +276,9 @@ def build(h, uni, names, live=None, td=None):
         sc = sum([d1 >= 1.5, (vr or 0) >= 1.5, cp >= 0.8, r["close"] > hi20,
                   r["close"] > g["close"].values[l20].mean() and (w or 0) > 0])
         p, sl = float(r["close"]), round(float(r["low"]), 2)
+        gp = round((r["open"] / r["prev"] - 1) * 100, 2) if pd.notna(r["open"]) and r["open"] > 0 and r["prev"] > 0 else None   # gap at the open
         rows.append({"s": r["sym"], "n": nm.get((ex, str(code)), r["sym"]), "e": ex, "p": round(p, 2), "d": d1,
-                     "v": int(r["vol"]) if vok else None, "vr": round(float(vr), 2) if vr else None, "w": w, "m": mo, "q": q, "sc": int(sc), "sl": sl,
+                     "v": int(r["vol"]) if vok else None, "vr": round(float(vr), 2) if vr else None, "w": w, "m": mo, "q": q, "sc": int(sc), "gp": gp, "sl": sl,
                      "tg": round(p + 1.5 * (p - sl), 2), "lv": lv.get((ex, str(code)), 0),
                      "dd": dt.date.fromisoformat(lastd).strftime("%d %b"),
                      "g": f"{code}:NSE" if ex == "NSE" else f"{code}:BOM"})
@@ -313,14 +314,16 @@ td:first-child,th:first-child{position:sticky;left:0;z-index:1}td:first-child{ba
 summary{list-style:none}summary::-webkit-details-marker{display:none}
 @media(max-width:600px){body{padding:12px}th,td{padding:8px 7px;font-size:12px}.nm{display:none}h1{font-size:22px}tr.top td{font-size:13px}}
 a.lk{text-decoration:none}
+.rf{display:inline-block;background:var(--a);color:#fff;border-radius:20px;padding:7px 14px;text-decoration:none;margin-bottom:12px;font-size:12px}
 </style>
-<h1>📈 NSE + BSE Screener</h1><div class=sub id=sub></div><div class=sub id=dg hidden style="font-size:11px"></div>
+<h1>📈 NSE + BSE Screener</h1><div class=sub id=sub></div><a class=rf id=rf target=_blank rel=noopener>↻ Refresh now (opens GitHub, tap Run workflow)</a><div class=sub id=dg hidden style="font-size:11px"></div>
 <div class=chips>
 <span class=chip onclick="P({d:0,w:0,m:0,q:0})">🚀 Up in all timeframes</span>
 <span class=chip onclick="P({d:0,vr:2})">🔊 Volume shockers</span>
 <span class=chip onclick="P({w:5,m:10})">⚡ Strong momentum</span>
 <span class=chip onclick="P({q:20,m:5})">🏆 Quarterly leaders</span>
 <span class=chip onclick="P({w:3,m:8,q:15,sort:'q'})">🔥 High Growth Spotlight</span>
+<span class=chip onclick="P({gp:5,sort:'gp'})">⬆ BTST Gap Up 5%+</span>
 <span class=chip onclick="P({sc:4,p:20,v:100000,vr:1,sort:'sc'})">🌙 BTST Calls</span>
 <span class=chip onclick="P({})">✖ Reset</span></div>
 <details id=fd open><summary class=chip style="display:inline-block;margin-bottom:10px">⚙ Filters</summary><div class=f>
@@ -329,33 +332,35 @@ a.lk{text-decoration:none}
 <label>Min price ₹<input id=p type=number></label><label>Min volume<input id=v type=number></label>
 <label>Vol / 20d avg ≥<input id=vr type=number step=.1></label>
 <label>1D change % ≥<input id=d type=number step=.1></label>
+<label>Gap-up % ≥<input id=gp type=number step=.1></label>
 <label>BTST score ≥<input id=sc type=number></label>
 <label>Weekly % ≥<input id=w type=number step=.1></label>
 <label>Monthly % ≥<input id=m type=number step=.1></label>
 <label>Quarterly % ≥<input id=q3 type=number step=.1></label>
 <label>Sort by<select id=s><option value=d>1D %</option><option value=w>Weekly %</option><option value=m>Monthly %</option>
-<option value=q>Quarterly %</option><option value=sc>BTST score</option><option value=v>Volume</option><option value=vr>Vol ratio</option><option value=p>Price</option></select></label>
+<option value=q>Quarterly %</option><option value=gp>Gap-up %</option><option value=sc>BTST score</option><option value=v>Volume</option><option value=vr>Vol ratio</option><option value=p>Price</option></select></label>
 <label>&nbsp;<button onclick="R()">Apply</button></label></div></details>
-<div class=w><table><thead><tr><th>Stock<th>Price<th>1D %<th>Volume<th>Vol×<th>Weekly %<th>Monthly %<th>Quarterly %<th>BTST ★<th>SL ₹<th>Target ₹</tr></thead>
+<div class=w><table><thead><tr><th>Stock<th>Price<th>1D %<th>Gap-up %<th>Volume<th>Vol×<th>Weekly %<th>Monthly %<th>Quarterly %<th>BTST ★<th>SL ₹<th>Target ₹</tr></thead>
 <tbody id=t></tbody></table></div>
 <script>
 let D=__DATA__,G="__TS__",ST=null;let key="d";
 const $=i=>document.getElementById(i),n=i=>$(i).value===""?null:+$(i).value;
 const H=x=>x.w>=3&&x.m>=8&&x.q>=15;const c=x=>x==null?"<small>–</small>":`<span class="${x>=0?'g':'r'}">${x>0?'+':''}${x}%</span>`;
-function P(o){["d","w","m","q3","vr","p","v","sc"].forEach(i=>$(i).value="");$("s").value=o.sort||"d";
+function P(o){["d","w","m","q3","vr","p","v","sc","gp"].forEach(i=>$(i).value="");$("s").value=o.sort||"d";
  for(const k in o)if(k!="sort")$(k=="q"?"q3":k).value=o[k];R()}
-function R(){const q=$("q").value.toLowerCase(),e=$("e").value,f={p:n("p"),v:n("v"),vr:n("vr"),d:n("d"),w:n("w"),m:n("m"),q:n("q3"),sc:n("sc")};
+function R(){const q=$("q").value.toLowerCase(),e=$("e").value,f={p:n("p"),v:n("v"),vr:n("vr"),d:n("d"),w:n("w"),m:n("m"),q:n("q3"),sc:n("sc"),gp:n("gp")};
  key=$("s").value;
  let r=D.filter(x=>(!q||(x.s+x.n).toLowerCase().includes(q))&&(!e||x.e==e)&&
   Object.entries(f).every(([k,v])=>v==null||(x[k]!=null&&x[k]>=v)));
  r.sort((a,b)=>(b[key]??-1e9)-(a[key]??-1e9));
- $("sub").textContent=`${MO()?"🟢 LIVE · auto-refresh":"⚪ Market closed"} · ${r.length} of ${D.length} stocks match · updated ${T(G)} · v14`;
- $("t").innerHTML=r.slice(0,500).map((x,i)=>`<tr class="${i<15?'top':''}"><td><b class="${x.d>=0?'g':'r'}">${x.s}</b>${i<15?'<span class=tag>#'+(i+1)+'</span>':''} <small>${x.e}${x.lv==1?" ● LIVE":x.lv==2?" ● LIVE (Google)":x.lv==3?" ● LIVE (TradingView)":" · EOD "+x.dd}</small><small class=nm> · ${x.n.slice(0,26)}</small>
- <td>₹${x.p.toLocaleString("en-IN")}<td>${c(x.d)}<td>${x.v==null?"<small>–</small>":x.v.toLocaleString("en-IN")}
+ $("sub").textContent=`${MO()?"🟢 LIVE · auto-refresh":"⚪ Market closed"} · ${r.length} of ${D.length} stocks match · updated ${T(G)} · v15`;
+ $("t").innerHTML=r.slice(0,500).map((x,i)=>`<tr class="${i<15?'top':''}"><td><b class="${x.d>=0?'g':'r'}">${x.s}</b>${i<15?'<span class=tag>#'+(i+1)+'</span>':''} <small>${x.e}${x.lv?" ● LIVE":" · EOD "+x.dd}</small><small class=nm> · ${x.n.slice(0,26)}</small>
+ <td>₹${x.p.toLocaleString("en-IN")}<td>${c(x.d)}<td>${c(x.gp)}<td>${x.v==null?"<small>–</small>":x.v.toLocaleString("en-IN")}
  <td>${x.vr??"–"}<td>${c(x.w)}<td>${c(x.m)}<td>${c(x.q)}<span class=bar style="width:${Math.min(Math.max(x.q||0,0),60)}px"></span><td>${"★".repeat(x.sc)}<small> ${x.sc}/5</small><td>${x.sl}<td>${x.tg}`).join("")}
-document.querySelectorAll("th").forEach((h,i)=>h.onclick=()=>{const k=[0,"p","d","v","vr","w","m","q","sc"][i];if(k){$("s").value=k;R()}});
+document.querySelectorAll("th").forEach((h,i)=>h.onclick=()=>{const k=[0,"p","d","gp","v","vr","w","m","q","sc"][i];if(k){$("s").value=k;R()}});
 P({d:0,w:0,m:0,q:0});
 if(innerWidth<700)$("fd").open=false;
+const GH=location.hostname.endsWith("github.io")?"https://github.com/"+location.hostname.split(".")[0]+"/"+location.pathname.split("/")[1]:"https://github.com/anas-3dot/stock";$("rf").href=GH+"/actions/workflows/screener.yml";
 function T(g){const m=/^(.*?) (\\d\\d):(\\d\\d) IST/.exec(g||"");if(!m)return g;let h=+m[2];const p=h>=12?"PM":"AM";h=h%12||12;return m[1]+" "+h+":"+m[3]+" "+p+" IST"}
 $("sub").onclick=()=>{$("dg").hidden=!$("dg").hidden};
 function MO(){const t=new Date(Date.now()+(new Date().getTimezoneOffset()+330)*60000),m=t.getHours()*60+t.getMinutes();return t.getDay()>0&&t.getDay()<6&&m>=555&&m<=930}
