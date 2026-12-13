@@ -354,7 +354,7 @@ function R(){const q=$("q").value.toLowerCase(),e=$("e").value,f={p:n("p"),v:n("
  let r=D.filter(x=>(!q||(x.s+x.n).toLowerCase().includes(q))&&(!e||x.e==e)&&
   Object.entries(f).every(([k,v])=>v==null||(x[k]!=null&&x[k]>=v)));
  r.sort((a,b)=>(b[key]??-1e9)-(a[key]??-1e9));
- $("sub").textContent=`${MO()?"🟢 LIVE · auto-refresh":"⚪ Market closed"} · ${r.length} of ${D.length} stocks match · updated ${T(G)} · v17`;
+ $("sub").textContent=`${MO()?"🟢 LIVE · auto-refresh":"⚪ Market closed"} · ${r.length} of ${D.length} stocks match · updated ${T(G)} · v18`;
  $("t").innerHTML=r.slice(0,500).map((x,i)=>`<tr class="${i<15?'top':''}"><td><b class="${x.d>=0?'g':'r'}">${x.s}</b>${i<15?'<span class=tag>#'+(i+1)+'</span>':''} <small>${x.e}${x.lv?" ● LIVE":" · EOD "+x.dd}</small><small class=nm> · ${x.n.slice(0,26)}</small>
  <td>₹${x.p.toLocaleString("en-IN")}<td>${c(x.d)}<td>${x.v==null?"<small>–</small>":x.v.toLocaleString("en-IN")}
  <td>${x.vr??"–"}<td>${c(x.w)}<td>${c(x.m)}<td>${c(x.q)}<span class=bar style="width:${Math.min(Math.max(x.q||0,0),60)}px"></span><td>${"★".repeat(x.sc)}<small> ${x.sc}/5</small><td>${x.gu==null?"<small>–</small>":"★".repeat(x.gu)+"<small> "+x.gu+"/5"+(x.l30==null?"":" · last 30 min "+(x.l30>0?"+":"")+x.l30+"%")+"</small>"}<td>${x.sl}<td>${x.tg}`).join("")}
@@ -450,7 +450,7 @@ if __name__ == "__main__":
     if not rows: sys.exit("No stocks could be built from the data. Nothing published.")
     TS = dt.datetime.now(IST).strftime("%d %b %Y %H:%M IST")
     st = {"nse": sum(r["lv"] == 1 for r in rows), "g": sum(r["lv"] == 2 for r in rows), "t": sum(r["lv"] == 3 for r in rows), "eod": sum(r["lv"] == 0 for r in rows)}
-    json.dump({"ts": TS, "st": st, "diag": DIAG, "bt": BT, "rows": rows}, open("data.json", "w"))
+    json.dump({"ts": TS, "epoch": int(time.time()), "st": st, "diag": DIAG, "bt": BT, "rows": rows}, open("data.json", "w"))
     open("index.html", "w", encoding="utf-8").write(HTML.replace("__DATA__", json.dumps(rows)).replace("__TS__", TS))
     write_app_files()
     print(f"Done: {len(rows)} stocks (NSE live {st['nse']}, TradingView {st['t']}, Google {st['g']}, end-of-day only {st['eod']}) {DIAG} -> index.html")
