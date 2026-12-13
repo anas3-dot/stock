@@ -15,13 +15,13 @@ HF, NF, UF, OF = (f"{CACHE}/{n}" for n in ("history.csv.gz", "names.csv", "unive
 COLS = ["date", "ex", "code", "sym", "prev", "open", "high", "low", "close", "vol"]
 DT = {"date": str, "ex": str, "code": str, "sym": str}
 
-ERR, T0, BUDGET = 0, time.time(), 420      # stop quickly if blocked; max 10 min of downloads per run
+ERR, T0, BUDGET = 0, time.time(), 90       # fast runs: stop quickly if blocked, max 90 s of downloads per run (the rest continues next run)
 
 def get(s, url):
     global ERR
-    if ERR >= 6: return None
+    if ERR >= 4: return None
     try:
-        r = s.get(url, timeout=(8, 25))
+        r = s.get(url, timeout=(5, 12))
         if r.status_code == 200 and len(r.content) > 500: ERR = 0; return r
         if r.status_code == 404: return None
         ERR += 1
@@ -68,8 +68,8 @@ def bse_bhav(s, d, skip):                # BSE-only equities, one day (official)
 
 def nse_equity_list(s):
     try:
-        s.get("https://www.nseindia.com", timeout=20)
-        d = pd.read_csv(io.StringIO(s.get("https://nsearchives.nseindia.com/content/equities/EQUITY_L.csv", timeout=30).text))
+        s.get("https://www.nseindia.com", timeout=10)
+        d = pd.read_csv(io.StringIO(s.get("https://nsearchives.nseindia.com/content/equities/EQUITY_L.csv", timeout=15).text))
         d.columns = [c.strip() for c in d.columns]
         u = pd.DataFrame({"symbol": d["SYMBOL"].str.strip(), "name": d["NAME OF COMPANY"], "isin": d["ISIN NUMBER"]})
         u.to_csv(UF, index=False); return u
@@ -84,12 +84,16 @@ def update_history(s, uni):
     have, today, skip = set(h["date"]), dt.datetime.now(IST).date(), set(uni["isin"])
     new, nm, maybe = [], [], set()
     b = requests.Session(); b.headers.update({**UA, "Referer": "https://www.bseindia.com/"})
-    for i in range(106):
-        if ERR >= 6: print("NSE/BSE is not responding (blocked?), stopping downloads"); break
-        if time.time() - T0 > BUDGET: print("Download time limit reached, the rest continues in the next run"); break
-        d = today - dt.timedelta(days=i)
-        if d.weekday() > 4 or d.isoformat() in have or d.isoformat() in hol: continue
-        a, c = nse_bhav(s, d), bse_bhav(b, d, skip)
+    todo = [(i, today - dt.timedelta(days=i)) for i in range(106)]
+    todo = [(i, d) for i, d in todo if d.weekday() <= 4 and d.isoformat() not in have and d.isoformat() not in hol]
+    def one(t):
+        i, d = t
+        if ERR >= 4 or time.time() - T0 > BUDGET: return i, d, None, None, True
+        return i, d, nse_bhav(s, d), bse_bhav(b, d, skip), False
+    with ThreadPoolExecutor(4) as p: res = list(p.map(one, todo))
+    if any(r[4] for r in res): print("Download limit reached (or exchange not responding): the rest continues in the next run")
+    for i, d, a, c, skipped in res:
+        if skipped: continue
         if a is None:
             if c is None and i >= 3: maybe.add(d.isoformat())      # looks like a market holiday
             continue
@@ -104,12 +108,12 @@ def update_history(s, uni):
 
 def nse_live(s):                         # NSE live feed (works only if NSE lets the server in)
     s.headers.update({"Accept": "application/json", "Referer": "https://www.nseindia.com/market-data/live-equity-market"})
-    try: s.get("https://www.nseindia.com/market-data/live-equity-market", timeout=20)
+    try: s.get("https://www.nseindia.com/market-data/live-equity-market", timeout=10)
     except Exception: pass
     rows, seen, td, why = [], set(), None, []
     for ix in ("NIFTY TOTAL MARKET", "NIFTY 500", "NIFTY SMALLCAP 250", "NIFTY MICROCAP 250", "NIFTY MIDCAP 150"):
         try:
-            r = s.get("https://www.nseindia.com/api/equity-stockIndices", params={"index": ix}, timeout=30)
+            r = s.get("https://www.nseindia.com/api/equity-stockIndices", params={"index": ix}, timeout=15)
             if r.status_code != 200: why.append(f"{ix}: HTTP {r.status_code}"); continue
             j = r.json(); td = dt.datetime.strptime(j["timestamp"][:11], "%d-%b-%Y").date()
         except Exception as e: why.append(f"{ix}: {type(e).__name__}"); continue
@@ -195,7 +199,7 @@ def tv_fill(h, live):
         body = {"filter": [{"left": "type", "operation": "in_range", "right": ["stock", "dr", "fund"]}], "options": {"lang": "en"},
                 "markets": ["india"], "symbols": {"query": {"types": []}, "tickers": []}, "columns": cols,
                 "sort": {"sortBy": "volume", "sortOrder": "desc"}, "range": [i, i + 1000]}
-        r = requests.post(TVURL, data=json.dumps(body), headers=hd, timeout=45)
+        r = requests.post(TVURL, data=json.dumps(body), headers=hd, timeout=20)
         if r.status_code != 200: raise ValueError(f"HTTP {r.status_code}")
         data = r.json().get("data", [])
         for it in data:
@@ -354,7 +358,7 @@ function R(){const q=$("q").value.toLowerCase(),e=$("e").value,f={p:n("p"),v:n("
  let r=D.filter(x=>(!q||(x.s+x.n).toLowerCase().includes(q))&&(!e||x.e==e)&&
   Object.entries(f).every(([k,v])=>v==null||(x[k]!=null&&x[k]>=v)));
  r.sort((a,b)=>(b[key]??-1e9)-(a[key]??-1e9));
- $("sub").textContent=`${MO()?"🟢 LIVE · auto-refresh":"⚪ Market closed"} · ${r.length} of ${D.length} stocks match · updated ${T(G)} · v18`;
+ $("sub").textContent=`${MO()?"🟢 LIVE · auto-refresh":"⚪ Market closed"} · ${r.length} of ${D.length} stocks match · updated ${T(G)} · v19`;
  $("t").innerHTML=r.slice(0,500).map((x,i)=>`<tr class="${i<15?'top':''}"><td><b class="${x.d>=0?'g':'r'}">${x.s}</b>${i<15?'<span class=tag>#'+(i+1)+'</span>':''} <small>${x.e}${x.lv?" ● LIVE":" · EOD "+x.dd}</small><small class=nm> · ${x.n.slice(0,26)}</small>
  <td>₹${x.p.toLocaleString("en-IN")}<td>${c(x.d)}<td>${x.v==null?"<small>–</small>":x.v.toLocaleString("en-IN")}
  <td>${x.vr??"–"}<td>${c(x.w)}<td>${c(x.m)}<td>${c(x.q)}<span class=bar style="width:${Math.min(Math.max(x.q||0,0),60)}px"></span><td>${"★".repeat(x.sc)}<small> ${x.sc}/5</small><td>${x.gu==null?"<small>–</small>":"★".repeat(x.gu)+"<small> "+x.gu+"/5"+(x.l30==null?"":" · last 30 min "+(x.l30>0?"+":"")+x.l30+"%")+"</small>"}<td>${x.sl}<td>${x.tg}`).join("")}
@@ -432,20 +436,23 @@ if __name__ == "__main__":
     try: live, td = nse_live(s); DIAG["NSE live"] = f"ok, {len(live)} stocks"
     except Exception as e: print("NSE live feed failed:", e); DIAG["NSE live"] = f"FAILED ({str(e)[:90]})"
     DIAG["official data up to"] = h["date"].max() if not h.empty else "none"
-    if ERR >= 6: DIAG["NSE/BSE files"] = "blocked or not responding"
+    if ERR >= 4: DIAG["NSE/BSE files"] = "blocked or not responding"
     if h.empty and live is None: sys.exit("No NSE/BSE data could be downloaded (the exchange may be blocking this server). Nothing published.")
     names = pd.read_csv(NF, dtype=str) if os.path.exists(NF) else pd.DataFrame(columns=["ex", "code", "name"])
-    if not h.empty:
+    if not h.empty and time.time() - T0 < 120:
         try: live = tv_fill(h, live)
         except Exception as e: print("TradingView failed:", e); DIAG["TradingView"] = f"FAILED ({str(e)[:70]})"
-        for lab, fn, bud, mx in (("Google", g_one, 45, 800),):
+        for lab, fn, bud, mx in (("Google", g_one, 25, 400),):
             try: live = quote_fill(h, live, fn, lab, bud, mx)
             except Exception as e: print(lab, "step failed:", e); DIAG[lab] = f"failed ({str(e)[:60]})"
     rows = build(h, uni, names, live, td)
     BT = None
     try: snap_apply(rows)
     except Exception as e: print("closing-signal step failed:", e)
-    try: BT = gap_backtest(h) if not h.empty else None
+    try:
+        BF = f"{CACHE}/bt.json"; bd = h["date"].max() if not h.empty else ""
+        if os.path.exists(BF) and json.load(open(BF)).get("d") == bd: BT = json.load(open(BF))["bt"]
+        elif not h.empty and time.time() - T0 < 100: BT = gap_backtest(h); json.dump({"d": bd, "bt": BT}, open(BF, "w"))
     except Exception as e: print("backtest failed:", e)
     if not rows: sys.exit("No stocks could be built from the data. Nothing published.")
     TS = dt.datetime.now(IST).strftime("%d %b %Y %H:%M IST")
