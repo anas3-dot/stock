@@ -278,7 +278,7 @@ def build(h, uni, names, live=None, td=None):
         p, sl = float(r["close"]), round(float(r["low"]), 2)
         gp = round((r["open"] / r["prev"] - 1) * 100, 2) if pd.notna(r["open"]) and r["open"] > 0 and r["prev"] > 0 else None   # gap at the open
         rows.append({"s": r["sym"], "n": nm.get((ex, str(code)), r["sym"]), "e": ex, "p": round(p, 2), "d": d1,
-                     "v": int(r["vol"]) if vok else None, "vr": round(float(vr), 2) if vr else None, "w": w, "m": mo, "q": q, "sc": int(sc), "gp": gp, "cp": int(round(cp * 100)), "hb": int(r["close"] > hi20), "sl": sl,
+                     "v": int(r["vol"]) if vok else None, "vr": round(float(vr), 2) if vr else None, "w": w, "m": mo, "q": q, "sc": int(sc), "gp": gp, "cp": int(round(cp * 100)), "hb": int(r["close"] > hi20), "dk": lastd, "sl": sl,
                      "tg": round(p + 1.5 * (p - sl), 2), "lv": lv.get((ex, str(code)), 0),
                      "dd": dt.date.fromisoformat(lastd).strftime("%d %b"),
                      "g": f"{code}:NSE" if ex == "NSE" else f"{code}:BOM"})
@@ -354,7 +354,7 @@ function R(){const q=$("q").value.toLowerCase(),e=$("e").value,f={p:n("p"),v:n("
  let r=D.filter(x=>(!q||(x.s+x.n).toLowerCase().includes(q))&&(!e||x.e==e)&&
   Object.entries(f).every(([k,v])=>v==null||(x[k]!=null&&x[k]>=v)));
  r.sort((a,b)=>(b[key]??-1e9)-(a[key]??-1e9));
- $("sub").textContent=`${MO()?"🟢 LIVE · auto-refresh":"⚪ Market closed"} · ${r.length} of ${D.length} stocks match · updated ${T(G)} · v16`;
+ $("sub").textContent=`${MO()?"🟢 LIVE · auto-refresh":"⚪ Market closed"} · ${r.length} of ${D.length} stocks match · updated ${T(G)} · v17`;
  $("t").innerHTML=r.slice(0,500).map((x,i)=>`<tr class="${i<15?'top':''}"><td><b class="${x.d>=0?'g':'r'}">${x.s}</b>${i<15?'<span class=tag>#'+(i+1)+'</span>':''} <small>${x.e}${x.lv?" ● LIVE":" · EOD "+x.dd}</small><small class=nm> · ${x.n.slice(0,26)}</small>
  <td>₹${x.p.toLocaleString("en-IN")}<td>${c(x.d)}<td>${x.v==null?"<small>–</small>":x.v.toLocaleString("en-IN")}
  <td>${x.vr??"–"}<td>${c(x.w)}<td>${c(x.m)}<td>${c(x.q)}<span class=bar style="width:${Math.min(Math.max(x.q||0,0),60)}px"></span><td>${"★".repeat(x.sc)}<small> ${x.sc}/5</small><td>${x.gu==null?"<small>–</small>":"★".repeat(x.gu)+"<small> "+x.gu+"/5"+(x.l30==null?"":" · last 30 min "+(x.l30>0?"+":"")+x.l30+"%")+"</small>"}<td>${x.sl}<td>${x.tg}`).join("")}
@@ -397,16 +397,16 @@ def write_app_files():
 SNAP = f"{CACHE}/snap.json"
 
 def snap_apply(rows):
-    """Remembers each stock's 3:00 PM price, then scores the closing signals (0-5)."""
+    """Scores the closing signals (0-5) on the latest trading session. On weekends and holidays that is the last market day (e.g. Friday)."""
     n = dt.datetime.now(IST); today = n.date().isoformat(); mins = n.hour * 60 + n.minute
+    latest = max((r.get("dk") or "" for r in rows), default="")
     sn = json.load(open(SNAP)) if os.path.exists(SNAP) else {}
-    if sn.get("date") != today: sn = {"date": today, "p": {}}
-    if 890 <= mins <= 910 and not sn["p"]: sn["p"] = {r["g"]: r["p"] for r in rows if r["lv"]}      # the 3:00 PM prices
+    if sn.get("date") != latest: sn = {"date": latest, "p": {}}
+    if latest == today and 890 <= mins <= 910 and not sn["p"]: sn["p"] = {r["g"]: r["p"] for r in rows if r["lv"]}      # the 3:00 PM prices
     json.dump(sn, open(SNAP, "w"))
-    tag = n.strftime("%d %b")
     for r in rows:
-        if not (r["lv"] or r["dd"] == tag): r["gu"] = r["l30"] = None; continue                       # only today's data counts
-        b = sn["p"].get(r["g"]); r["l30"] = round((r["p"] / b - 1) * 100, 2) if b and r["lv"] and mins > 905 else None
+        if not (r["lv"] or r.get("dk") == latest): r["gu"] = r["l30"] = None; continue                      # needs the latest session's data
+        b = sn["p"].get(r["g"]); r["l30"] = round((r["p"] / b - 1) * 100, 2) if b and (latest != today or mins > 905) else None
         r["gu"] = int(sum([(r["d"] or 0) >= 3, (r["cp"] or 0) >= 90, (r["vr"] or 0) >= 2, bool(r["hb"]),
                            (r["l30"] >= 0.3) if r["l30"] is not None else (r["cp"] or 0) >= 98]))
 
