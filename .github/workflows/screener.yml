@@ -1,81 +1,60 @@
 name: Live Screener
 on:
-  schedule:                         # automatic start-ups (GitHub is best effort, so there are several; the first one that fires is enough)
-    - cron: "17 3 * * 1-5"          # 8:47 AM IST
-    - cron: "17 4 * * 1-5"
-    - cron: "17 5 * * 1-5"
-    - cron: "17 6 * * 1-5"
-    - cron: "17 7 * * 1-5"
-    - cron: "17 8 * * 1-5"
-    - cron: "17 9 * * 1-5"
-  workflow_dispatch:                # Run workflow button: press ONCE in the morning if the automatic start did not happen
-    inputs:
-      force:
-        description: "Tick to update even outside market hours (one single update)"
-        type: boolean
-        default: false
+  schedule:
+    - cron: "*/5 3-10 * * 1-5"     # wakes every 5 minutes (about 8:30 AM - 4:25 PM IST); the first step decides if an update is due
+  workflow_dispatch:                # Run workflow button: always updates right now
 concurrency:
   group: screener
-  cancel-in-progress: false         # only one loop at a time, a running one is never killed
+  cancel-in-progress: false
 permissions:
   contents: write
-  actions: write                    # lets the run hand over to a fresh run after 5h40m
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 355
+    timeout-minutes: 8              # a run can never keep processing for long
     steps:
-      - name: Market hours check (Mon-Fri 8:40 AM to 4:10 PM IST)
+      - uses: actions/checkout@v4
+      - name: Is an update due? (Mon-Fri 9:00 AM - 4:00 PM IST, every 15 minutes)
         id: gate
         run: |
-          D=$(TZ=Asia/Kolkata date +%u); T=$(TZ=Asia/Kolkata date +%H%M)
-          if [ "${{ inputs.force }}" = "true" ] || { [ "$D" -le 5 ] && [ "$((10#$T))" -ge 840 ] && [ "$((10#$T))" -le 1610 ]; }; then
-            echo "go=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "go=false" >> "$GITHUB_OUTPUT"; echo "Outside market hours, nothing to do"
+          GO=true
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            D=$(TZ=Asia/Kolkata date +%u)
+            M=$(( 10#$(TZ=Asia/Kolkata date +%H) * 60 + 10#$(TZ=Asia/Kolkata date +%M) ))
+            LAST=$(jq -r '.epoch // 0' data.json 2>/dev/null || echo 0)
+            AGE=$(( $(date +%s) - LAST ))
+            echo "weekday=$D minute-of-day=$M data-age=${AGE}s"
+            if [ "$D" -gt 5 ] || [ "$M" -lt 540 ] || [ "$M" -gt 965 ] || [ "$AGE" -lt 780 ]; then GO=false; fi
           fi
-      - if: steps.gate.outputs.go == 'true'
-        uses: actions/checkout@v4
-      - if: steps.gate.outputs.go == 'true'
-        uses: actions/setup-python@v5
-        with: { python-version: "3.11" }
-      - if: steps.gate.outputs.go == 'true'
-        uses: actions/cache/restore@v4  # downloaded NSE/BSE history from earlier runs
+          echo "go=$GO" >> "$GITHUB_OUTPUT"
+          echo "update now: $GO"
+      - uses: actions/setup-python@v5
+        if: steps.gate.outputs.go == 'true'
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: .github/workflows/screener.yml
+      - uses: actions/cache/restore@v4
+        if: steps.gate.outputs.go == 'true'
         with:
           path: cache
           key: hist-${{ github.run_id }}
           restore-keys: hist-
-      - if: steps.gate.outputs.go == 'true'
-        run: pip install pandas requests numpy
-      - name: Update every 15 minutes until 4 PM IST
+      - run: pip install -q pandas requests numpy
         if: steps.gate.outputs.go == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          git config user.name "bot"; git config user.email "bot@users.noreply.github.com"
-          NOW=$(date +%s)
-          END=$(TZ=Asia/Kolkata date -d "16:01" +%s)       # the last update starts at 4:00 PM IST
-          STOP=$(( NOW + 20400 ))                           # hand over after 5h40m (GitHub job limit is 6h)
-          D=$(TZ=Asia/Kolkata date +%u)
-          LOOP=1; if [ "$D" -gt 5 ] || [ "$NOW" -gt "$END" ]; then LOOP=0; fi   # forced run outside market hours = one single update
-          while true; do
-            echo "=== update at $(TZ=Asia/Kolkata date '+%H:%M:%S') IST ==="
-            timeout 900 python screener.py || echo "this update failed, will retry next round"
-            git add index.html data.json manifest.json sw.js icon-192.png icon-512.png
-            git commit -m "update" || echo "no change"
-            git push || { git pull --rebase -X theirs && git push; } || echo "push failed"
-            [ "$LOOP" = 0 ] && break
-            NOW=$(date +%s); NEXT=$(( (NOW / 900 + 1) * 900 ))   # next :00 / :15 / :30 / :45
-            if [ "$NEXT" -gt "$END" ]; then break; fi
-            if [ "$NEXT" -gt "$STOP" ]; then
-              echo "handing over to a fresh run"; gh workflow run screener.yml --ref "$GITHUB_REF_NAME" || echo "hand over failed"
-              break
-            fi
-            sleep $(( NEXT - NOW ))
-          done
+      - name: Build screener (4 minute limit, always finishes green)
+        if: steps.gate.outputs.go == 'true'
+        run: timeout 240 python screener.py || echo "::warning::This update did not finish. The screener keeps its last data. Next update retries."
       - name: Save history
         if: always() && steps.gate.outputs.go == 'true'
         uses: actions/cache/save@v4
         with:
           path: cache
           key: hist-${{ github.run_id }}
+      - name: Publish
+        if: steps.gate.outputs.go == 'true'
+        run: |
+          git config user.name "bot"; git config user.email "bot@users.noreply.github.com"
+          git add index.html data.json manifest.json sw.js icon-192.png icon-512.png
+          git commit -m "update" || echo "nothing new to publish"
+          git push || { git pull --rebase -X theirs && git push; } || echo "::warning::publish skipped"
