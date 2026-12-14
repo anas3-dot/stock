@@ -84,7 +84,7 @@ def update_history(s, uni):
     have, today, skip = set(h["date"]), dt.datetime.now(IST).date(), set(uni["isin"])
     new, nm, maybe = [], [], set()
     b = requests.Session(); b.headers.update({**UA, "Referer": "https://www.bseindia.com/"})
-    todo = [(i, today - dt.timedelta(days=i)) for i in range(106)]
+    todo = [(i, today - dt.timedelta(days=i)) for i in range(175)]
     todo = [(i, d) for i, d in todo if d.weekday() <= 4 and d.isoformat() not in have and d.isoformat() not in hol]
     def one(t):
         i, d = t
@@ -101,7 +101,7 @@ def update_history(s, uni):
         if c is not None: new.append(c[COLS]); nm.append(c[["ex", "code", "name"]])
     if new:
         h = pd.concat([h] + new, ignore_index=True)
-        h = h[h["date"].isin(sorted(h["date"].unique())[-72:])]
+        h = h[h["date"].isin(sorted(h["date"].unique())[-120:])]
         h.to_csv(HF, index=False); open(OF, "w").write("\n".join(sorted(hol | maybe)))
     if nm: pd.concat([names] + nm).drop_duplicates(["ex", "code"], keep="last").to_csv(NF, index=False)
     return h
@@ -275,6 +275,16 @@ def build(h, uni, names, live=None, td=None):
         rng = r["high"] - r["low"]; cp = (r["close"] - r["low"]) / rng if rng > 0 else 0.5
         hi20 = g["high"].values[prior].max() if prior.any() else r["high"]
         d1, w, mo, q = ret(1), ret(5), ret(21), ret(63)
+        adj = np.cumprod(ratio); ma = pd.Series(adj).rolling(10, min_periods=10).mean().values; k = 0
+        for v_ in (adj > ma)[::-1]:                       # days in a row closing above the 10-day average = steady climb
+            if v_: k += 1
+            else: break
+        k = min(k, 100); base = adj[-k - 1] if 0 < k < len(adj) else 1.0
+        gg = round(float(adj[-1] / base - 1) * 100, 1) if k else None
+        gd = k if (gg is not None and gg > 0) else 0; us = 0
+        for v_ in ratio[::-1]:                             # strict streak: days in a row without a down close
+            if v_ >= 1: us += 1
+            else: break
         lr = lrow.get(code) if ex == "NSE" else None
         if mo is None and lr is not None and pd.notna(lr.pc30): mo = round(float(lr.pc30), 2)   # NSE's own 30-day change
         sc = sum([d1 >= 1.5, (vr or 0) >= 1.5, cp >= 0.8, r["close"] > hi20,
@@ -282,7 +292,7 @@ def build(h, uni, names, live=None, td=None):
         p, sl = float(r["close"]), round(float(r["low"]), 2)
         gp = round((r["open"] / r["prev"] - 1) * 100, 2) if pd.notna(r["open"]) and r["open"] > 0 and r["prev"] > 0 else None   # gap at the open
         rows.append({"s": r["sym"], "n": nm.get((ex, str(code)), r["sym"]), "e": ex, "p": round(p, 2), "d": d1,
-                     "v": int(r["vol"]) if vok else None, "vr": round(float(vr), 2) if vr else None, "w": w, "m": mo, "q": q, "sc": int(sc), "gp": gp, "cp": int(round(cp * 100)), "hb": int(r["close"] > hi20), "dk": lastd, "sl": sl,
+                     "v": int(r["vol"]) if vok else None, "vr": round(float(vr), 2) if vr else None, "w": w, "m": mo, "q": q, "sc": int(sc), "gd": gd, "gg": gg, "us": us, "gp": gp, "cp": int(round(cp * 100)), "hb": int(r["close"] > hi20), "dk": lastd, "sl": sl,
                      "tg": round(p + 1.5 * (p - sl), 2), "lv": lv.get((ex, str(code)), 0),
                      "dd": dt.date.fromisoformat(lastd).strftime("%d %b"),
                      "g": f"{code}:NSE" if ex == "NSE" else f"{code}:BOM"})
@@ -327,10 +337,13 @@ a.lk{text-decoration:none}
 <span class=chip onclick="P({w:5,m:10})">⚡ Strong momentum</span>
 <span class=chip onclick="P({q:20,m:5})">🏆 Quarterly leaders</span>
 <span class=chip onclick="P({w:3,m:8,q:15,sort:'q'})">🔥 High Growth Spotlight</span>
+<span class=chip onclick="P({gd:10,sort:'gd'})">📈 Gaining Stocks (10+ days)</span>
+<span class=chip onclick="P({ul:1,sort:'d'})">🔒 Upper Lock Today</span>
 <span class=chip onclick="P({gu:4,p:20,sort:'gu'})">🌙 BTST Gap-Up Chance</span>
 <span class=chip onclick="P({sc:4,p:20,v:100000,vr:1,sort:'sc'})">🌙 BTST Calls</span>
 <span class=chip onclick="P({})">✖ Reset</span></div>
 <div class=sub id=bt style="font-size:12px"></div>
+<div class=sub style="font-size:12px">Gaining stock = days in a row the close stayed above its 10-day average (a steady climb with no real dip), with the gain over that time. Upper lock = up 5%+ today and trading at the day high (LOCKED when it sits at a 5, 10 or 20% limit). Rule-based screens, not advice.</div>
 <details id=fd open><summary class=chip style="display:inline-block;margin-bottom:10px">⚙ Filters</summary><div class=f>
 <label>Search<input id=q placeholder="symbol / name"></label>
 <label>Exchange<select id=e><option value="">All</option><option>NSE</option><option>BSE</option></select></label>
@@ -338,31 +351,33 @@ a.lk{text-decoration:none}
 <label>Vol / 20d avg ≥<input id=vr type=number step=.1></label>
 <label>1D change % ≥<input id=d type=number step=.1></label>
 <label>Gap-up chance ≥ (0-5)<input id=gu type=number></label>
+<label>Gaining days ≥<input id=gd type=number></label>
+<label>Upper lock (1 near, 2 locked)<input id=ul type=number></label>
 <label>BTST score ≥<input id=sc type=number></label>
 <label>Weekly % ≥<input id=w type=number step=.1></label>
 <label>Monthly % ≥<input id=m type=number step=.1></label>
 <label>Quarterly % ≥<input id=q3 type=number step=.1></label>
 <label>Sort by<select id=s><option value=d>1D %</option><option value=w>Weekly %</option><option value=m>Monthly %</option>
-<option value=q>Quarterly %</option><option value=gu>Gap-up chance</option><option value=sc>BTST score</option><option value=v>Volume</option><option value=vr>Vol ratio</option><option value=p>Price</option></select></label>
+<option value=q>Quarterly %</option><option value=gu>Gap-up chance</option><option value=gd>Gaining days</option><option value=ul>Upper lock</option><option value=sc>BTST score</option><option value=v>Volume</option><option value=vr>Vol ratio</option><option value=p>Price</option></select></label>
 <label>&nbsp;<button onclick="R()">Apply</button></label></div></details>
-<div class=w><table><thead><tr><th>Stock<th>Price<th>1D %<th>Volume<th>Vol×<th>Weekly %<th>Monthly %<th>Quarterly %<th>BTST ★<th>Gap-up chance<th>SL ₹<th>Target ₹</tr></thead>
+<div class=w><table><thead><tr><th>Stock<th>Price<th>1D %<th>Volume<th>Weekly %<th>Monthly %<th>Quarterly %<th>BTST ★<th>Gap-up chance<th>Gaining stock<th>Upper lock today</tr></thead>
 <tbody id=t></tbody></table></div>
 <script>
 let D=__DATA__,G="__TS__",ST=null;let key="d";
 const $=i=>document.getElementById(i),n=i=>$(i).value===""?null:+$(i).value;
 const H=x=>x.w>=3&&x.m>=8&&x.q>=15;const c=x=>x==null?"<small>–</small>":`<span class="${x>=0?'g':'r'}">${x>0?'+':''}${x}%</span>`;
-function P(o){["d","w","m","q3","vr","p","v","sc","gu"].forEach(i=>$(i).value="");$("s").value=o.sort||"d";
+function P(o){["d","w","m","q3","vr","p","v","sc","gu","gd","ul"].forEach(i=>$(i).value="");$("s").value=o.sort||"d";
  for(const k in o)if(k!="sort")$(k=="q"?"q3":k).value=o[k];R()}
-function R(){const q=$("q").value.toLowerCase(),e=$("e").value,f={p:n("p"),v:n("v"),vr:n("vr"),d:n("d"),w:n("w"),m:n("m"),q:n("q3"),sc:n("sc"),gu:n("gu")};
+function R(){const q=$("q").value.toLowerCase(),e=$("e").value,f={p:n("p"),v:n("v"),vr:n("vr"),d:n("d"),w:n("w"),m:n("m"),q:n("q3"),sc:n("sc"),gu:n("gu"),gd:n("gd"),ul:n("ul")};
  key=$("s").value;
  let r=D.filter(x=>(!q||(x.s+x.n).toLowerCase().includes(q))&&(!e||x.e==e)&&
   Object.entries(f).every(([k,v])=>v==null||(x[k]!=null&&x[k]>=v)));
  r.sort((a,b)=>(b[key]??-1e9)-(a[key]??-1e9));
- $("sub").textContent=`${MO()?"🟢 LIVE · auto-refresh":"⚪ Market closed"} · ${r.length} of ${D.length} stocks match · updated ${T(G)} · v19`;
+ $("sub").textContent=`${MO()?"🟢 LIVE · auto-refresh":"⚪ Market closed"} · ${r.length} of ${D.length} stocks match · updated ${T(G)} · v20`;
  $("t").innerHTML=r.slice(0,500).map((x,i)=>`<tr class="${i<15?'top':''}"><td><b class="${x.d>=0?'g':'r'}">${x.s}</b>${i<15?'<span class=tag>#'+(i+1)+'</span>':''} <small>${x.e}${x.lv?" ● LIVE":" · EOD "+x.dd}</small><small class=nm> · ${x.n.slice(0,26)}</small>
  <td>₹${x.p.toLocaleString("en-IN")}<td>${c(x.d)}<td>${x.v==null?"<small>–</small>":x.v.toLocaleString("en-IN")}
- <td>${x.vr??"–"}<td>${c(x.w)}<td>${c(x.m)}<td>${c(x.q)}<span class=bar style="width:${Math.min(Math.max(x.q||0,0),60)}px"></span><td>${"★".repeat(x.sc)}<small> ${x.sc}/5</small><td>${x.gu==null?"<small>–</small>":"★".repeat(x.gu)+"<small> "+x.gu+"/5"+(x.l30==null?"":" · last 30 min "+(x.l30>0?"+":"")+x.l30+"%")+"</small>"}<td>${x.sl}<td>${x.tg}`).join("")}
-document.querySelectorAll("th").forEach((h,i)=>h.onclick=()=>{const k=[0,"p","d","v","vr","w","m","q","sc","gu"][i];if(k){$("s").value=k;R()}});
+ <td>${c(x.w)}<td>${c(x.m)}<td>${c(x.q)}<span class=bar style="width:${Math.min(Math.max(x.q||0,0),60)}px"></span><td>${"★".repeat(x.sc)}<small> ${x.sc}/5</small><td>${x.gu==null?"<small>–</small>":"★".repeat(x.gu)+"<small> "+x.gu+"/5"+(x.l30==null?"":" · last 30 min "+(x.l30>0?"+":"")+x.l30+"%")+"</small>"}<td>${x.gd?x.gd+" days · +"+x.gg+"%"+(x.us>=3?"<small> · "+x.us+" up-days straight</small>":""):"<small>–</small>"}<td>${x.ul==null?"<small>–</small>":x.ul==2?"🔒 LOCKED":x.ul==1?"⬆ near lock":"<small>–</small>"}`).join("")}
+document.querySelectorAll("th").forEach((h,i)=>h.onclick=()=>{const k=[0,"p","d","v","w","m","q","sc","gu","gd","ul"][i];if(k){$("s").value=k;R()}});
 P({d:0,w:0,m:0,q:0});
 if(innerWidth<700)$("fd").open=false;
 const GH=location.hostname.endsWith("github.io")?"https://github.com/"+location.hostname.split(".")[0]+"/"+location.pathname.split("/")[1]:"https://github.com/anas-3dot/stock";const API=GH.replace("https://github.com/","https://api.github.com/repos/");
@@ -409,7 +424,9 @@ def snap_apply(rows):
     if latest == today and 890 <= mins <= 910 and not sn["p"]: sn["p"] = {r["g"]: r["p"] for r in rows if r["lv"]}      # the 3:00 PM prices
     json.dump(sn, open(SNAP, "w"))
     for r in rows:
-        if not (r["lv"] or r.get("dk") == latest): r["gu"] = r["l30"] = None; continue                      # needs the latest session's data
+        if not (r["lv"] or r.get("dk") == latest): r["gu"] = r["l30"] = r["ul"] = None; continue                      # needs the latest session's data
+        dd_, cp_ = r["d"] or 0, r["cp"] or 0                # upper lock: up 5%+ and sitting at the day high
+        r["ul"] = 2 if cp_ >= 100 and any(abs(dd_ - bnd) <= 0.35 for bnd in (5, 10, 20)) else (1 if dd_ >= 5 and cp_ >= 95 else 0)
         b = sn["p"].get(r["g"]); r["l30"] = round((r["p"] / b - 1) * 100, 2) if b and (latest != today or mins > 905) else None
         r["gu"] = int(sum([(r["d"] or 0) >= 3, (r["cp"] or 0) >= 90, (r["vr"] or 0) >= 2, bool(r["hb"]),
                            (r["l30"] >= 0.3) if r["l30"] is not None else (r["cp"] or 0) >= 98]))
